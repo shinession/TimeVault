@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -54,7 +55,7 @@ import (
 
 // version is the one place the program version is written. The build command in docs/runbook.md does not
 // set it: -ldflags "-X main.version=..." would replace it, and an old copy of that command stamps an old number.
-var version = "1.1.0"
+var version = "1.2.0"
 
 func main() {
 	cmd := "serve"
@@ -580,14 +581,24 @@ func runServe(exe string, again *restart) error {
 	svc := service.New(serviceConfig)
 
 	// A server that is in the register of the servers joins the group: it reports that it is alive, and its pages show the
-	// history of the folders of the other servers. One that is not in it runs on its own, as it always did.
+	// history of the folders of the other servers. One that is not in it runs on its own, as it always did. With a key
+	// (TIMEVAULT_CLUSTER_KEY) and an address (cluster_url) it also calls the other servers for the live view of their folders,
+	// and answers their calls for its own.
+	var clusterKey ed25519.PrivateKey
+	if len(cfg.ClusterKey) == ed25519.SeedSize {
+		clusterKey = ed25519.NewKeyFromSeed(cfg.ClusterKey)
+	}
 	group, err := cluster.Open(ctx, cluster.Options{
-		Pool: pool, URL: cfg.DatabaseURL, Log: log,
+		Pool: pool, URL: cfg.DatabaseURL, Log: log, Key: clusterKey,
 		Report: func() cluster.Report {
-			return cluster.Report{
+			rep := cluster.Report{
 				Version: version, RepositoryID: repo.ID(), RepositoryRoot: repo.Root(),
 				RestoreRoot: restoreRoot, RestoreDisplayRoot: cfg.RestoreDisplayRoot,
 			}
+			if clusterKey != nil && cfg.ClusterURL != "" {
+				rep.APIURL, rep.PublicKey, rep.API = cfg.ClusterURL, cluster.PublicKeyString(clusterKey), cluster.PeerAPI
+			}
+			return rep
 		},
 	})
 	if err != nil {
@@ -596,6 +607,15 @@ func runServe(exe string, again *restart) error {
 	if group != nil {
 		defer group.Close()
 		log.Info("this server is in a group of servers that share the database", "name", group.Name(), "schema", group.Schema())
+		switch {
+		case clusterKey == nil:
+			log.Warn("this server has no key (TIMEVAULT_CLUSTER_KEY), so the pages show only the history of the other servers' folders " +
+				"and the other servers show only the history of this one's: make a key with \"timevault-server cluster keygen\"")
+		case cfg.ClusterURL == "":
+			log.Warn("the other servers do not know the address of this one, so they show only the history of its folders: set the Site setting cluster_url (or server_host)")
+		default:
+			log.Info("the other servers call this one for the live view of its folders", "cluster_url", cfg.ClusterURL)
+		}
 	}
 
 	// A restart that the local administrator asks for on the Site settings page: it is only done while no job runs.

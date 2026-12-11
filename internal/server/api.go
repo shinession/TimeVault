@@ -28,8 +28,8 @@ func (s *Server) apiRoutes() {
 	m.HandleFunc("GET /api/v1/sources", s.openChecked(s.apiSources))
 	m.HandleFunc("GET /api/v1/servers", s.openChecked(s.apiServers))
 	// The live view and the search read the disk of this server, so they are for this server's folders only.
-	m.HandleFunc("GET /api/v1/files", s.openChecked(s.thisServerOnly(s.apiFiles)))
-	m.HandleFunc("GET /api/v1/search", s.openChecked(s.thisServerOnly(s.apiSearch)))
+	m.HandleFunc("GET /api/v1/files", s.openChecked(s.apiFiles))
+	m.HandleFunc("GET /api/v1/search", s.openChecked(s.apiSearch))
 	m.HandleFunc("GET /api/v1/recovery-points", s.openChecked(s.apiPoints))
 	m.HandleFunc("GET /api/v1/history/tree", s.openChecked(s.apiHistoryTree))
 	m.HandleFunc("GET /api/v1/history/versions", s.openChecked(s.apiHistoryVersions))
@@ -570,7 +570,7 @@ func (s *Server) hideReasons(r *http.Request, sess auth.Session, rc reach, lists
 }
 
 func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request, sess auth.Session) {
-	src, ok := s.sourceFromQuery(w, r, sess, access.Browse)
+	rc, src, ok := s.readSourceFromQuery(w, r, sess)
 	if !ok {
 		return
 	}
@@ -579,7 +579,8 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request, sess auth.Sess
 		s.handleErr(w, r, err)
 		return
 	}
-	l, err := s.svc.ListLive(r.Context(), src, rel, listOptions(r, 200))
+	// A folder of another server is listed by that server (peer.go).
+	l, err := s.liveAt(r.Context(), sess, rc, src, rel, listOptions(r, 200))
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -595,7 +596,7 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request, sess auth.Sess
 	for _, e := range l.Deleted {
 		deleted = append(deleted, histEntry(rel, e))
 	}
-	s.hideReasons(r, sess, s.localReach(), deleted)
+	s.hideReasons(r, sess, rc, deleted)
 	out := map[string]any{
 		"path": rel, "entries": entries, "total": l.Total, "unfiltered": l.Unfiltered, "types": apiTypes(l.Types), "deleted": deleted,
 	}
@@ -606,15 +607,16 @@ func (s *Server) apiFiles(w http.ResponseWriter, r *http.Request, sess auth.Sess
 		p := toAPIPoint(*l.Latest)
 		out["latest_point"] = p
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeRead(w, rc, out)
 }
 
 func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request, sess auth.Session) {
-	src, ok := s.sourceFromQuery(w, r, sess, access.Browse)
+	rc, src, ok := s.readSourceFromQuery(w, r, sess)
 	if !ok {
 		return
 	}
-	page, err := s.svc.Search(r.Context(), src, r.FormValue("q"), intParamDefault(r, "offset", 0, 0, 1<<30), intParamDefault(r, "limit", 50, 1, 200))
+	// A folder of another server is searched by that server, in its own index (peer.go).
+	page, err := s.searchAt(r.Context(), sess, rc, src, r.FormValue("q"), intParamDefault(r, "offset", 0, 0, 1<<30), intParamDefault(r, "limit", 50, 1, 200))
 	if errors.Is(err, service.ErrSearchUnavailable) {
 		writeJSONError(w, http.StatusServiceUnavailable, "search_unavailable", "the search index is off or not ready; browsing and history still work")
 		return
@@ -631,7 +633,7 @@ func (s *Server) apiSearch(w http.ResponseWriter, r *http.Request, sess auth.Ses
 	if page.NextOffset >= 0 {
 		out["next_offset"] = page.NextOffset
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeRead(w, rc, out)
 }
 
 func (s *Server) apiPoints(w http.ResponseWriter, r *http.Request, sess auth.Session) {
@@ -723,6 +725,8 @@ func (s *Server) apiHistoryVersions(w http.ResponseWriter, r *http.Request, sess
 		s.handleErr(w, r, err)
 		return
 	}
+	// The owner of a folder of another server says whether its repository holds the content (peer.go).
+	s.checkContent(r.Context(), sess, rc, src, &h)
 	type version struct {
 		apiEntry
 		PointID       int64      `json:"first_point_id"`

@@ -4,6 +4,49 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.2.0
+
+The **live part of another server's folders** now works in the pages of any server of a group: the Explorer, the search and the check of a version's content ([ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md), step 2 of 3). The server that a person is on asks the server that owns the folder, through a signed server-to-server API, for that person; the owner applies its own permissions and answers from its own disk, index and repository. Also: display folders may be on a hidden share (`\\server\Programs$\...`), and `timevault.exe` has an icon.
+
+### Added
+
+- **The server-to-server API** `POST /api/cluster/v1/{live,search,present}` (`internal/cluster/peer.go`, `internal/server/peer.go`). A call is signed with the Ed25519 key of the caller over the method, the path, the SHA-256 of the body, the time, a one-time number, the caller, the server it is for and the person. The owner checks the signature against the public key in the register, refuses a call that is more than 5 minutes from its clock or that it has seen before, refuses a server that does not report the API of this version, looks the person up in the user directory itself (an unknown or deactivated account is refused, never taken for a guest) and applies that person's level on the folder. It serves at most 4 calls of other servers at once (a fifth waits up to 2 seconds, then is told the owner is busy). It never returns file content. The traffic is not encrypted, like the pages: it carries names, sizes, times and employee IDs.
+- **Version 2 of the register** (`migrations/cluster/0002_peer_api.sql`): the columns `api_url`, `public_key` and `api`, which each server reports with its other columns. A server of this version applies it when it starts, if its account may change the register; otherwise `timevault-server cluster upgrade` does it. Until then it reads and reports the columns of version 1, and a server of 1.1.0 keeps working with an upgraded register.
+- **`TIMEVAULT_CLUSTER_KEY`** in `.env`: the private key of the server (the 32-byte seed in base64). **`timevault-server cluster keygen`** prints a new one; the service reports the public key itself. Without a key a server neither calls nor answers, and the folders of other servers show only their history.
+- **The Site setting `cluster_url`**: the address at which the other servers call this one, the address of its pages such as `http://10.0.0.5/tv`. Empty means `http://<server_host><base_path>`. It goes through the reverse proxy like the pages (the path `…/api/cluster/v1/` below it).
+- **`timevault-server cluster upgrade`**, and a **CALLED AT** column in `cluster list`.
+- **The Explorer of another server's folder** (`/explorer?server=<name>&source=<number>`): the folder selector is grouped by server as in the Time Machine; the live listing with its markers, the folder sizes and the deleted items, and the search, come from the owner; the chip *Server …* says where the folder is. When the owner cannot be asked, the page says why (offline, an earlier version or no key or address, no answer, busy, the call not accepted, the local administrator) and links to the history. The *Now* point of the Time Machine links to it.
+- **`GET /api/v1/files` and `GET /api/v1/search` take `server=<name>`** and answer with `"server"`; when the owner cannot be asked they answer `503` with the codes `peer_offline`, `peer_not_callable`, `peer_no_key`, `peer_unreachable`, `peer_busy` or `peer_refused`, and `403 peer_local_admin` for the local administrator.
+- **The content of another server's versions is checked by that server**: the versions page shows *Available* or *Content missing* as for this server's folders, and `GET /api/v1/history/versions` says `content_checked: true`. When the owner cannot answer, it says *Recorded* as before.
+- **The Servers page** has an *Explorer* button for every server, and the chip *History only* for an online server that cannot be called.
+- **Hidden shares in display folders.** A display folder (and `restore_display_root`) may be on a share whose name ends with `$`, such as `\\server\Programs$\dash`, so that the copied address opens the folder. `IPC$` and a share that is only `$` are still refused.
+- **An icon and version information for `timevault.exe`**: the logo of the pages, from 16 to 256 pixels (`cmd/timevault-server/winres/`, `go generate ./cmd/timevault-server` with go-winres, linked in as `rsrc_windows_amd64.syso`).
+- **Tests.** `internal/cluster` (signing and verifying: every part of the signed text, a call for another server or from the server itself, the clock window, a repeated call, another key, the bounded memory of the numbers; the client's answers; a register of version 1 and its upgrade; the live state of a server); `internal/server` (two complete servers with their own HTTP servers and keys: the live listing, the search, the permissions of the owner for the person, the content check, offline, an earlier version, no answer, an unsigned call, a call the owner does not trust); `internal/config` (the key and `cluster_url`); `internal/pathutil`, `internal/backup` and `internal/service` (hidden shares).
+
+### Changed
+
+- **The live view, the search and the content check of another server's folders are no longer refused** with `501 other_server`; the actions still are (back up now, verify, cancel, restore, the settings of a folder: step 3).
+- **The local administrator is never forwarded** to another server (ADR 0019): it sees the history of their folders, and a note on the Explorer.
+- The version number is 1.2.0.
+
+### Upgrade notes
+
+1. **A server that is not in a group needs nothing**: no setting, and nothing changes for it except the display folders on hidden shares and the icon.
+2. **In a group, update all the servers.** A server of 1.1.0 is shown with *History only* until it runs 1.2.0, and the history keeps working in both directions in between.
+3. **On every server of the group:** run `timevault-server cluster keygen`, put the line it prints into `.env`; set the Site setting `cluster_url` to an address of its pages that the other servers can reach (an IP address where they have no DNS), for example `timevault-server settings set cluster_url http://10.0.0.5/tv`; restart the service. `timevault-server cluster list` then shows that address under CALLED AT.
+4. **The reverse proxy** must pass `POST <base_path>/api/cluster/v1/*` to the service like the pages (a `location` for the whole prefix does). Calls between the servers go directly from one server to the address of the other, never through the proxy of the environment.
+5. **The clocks of the servers must agree within 5 minutes** (NTP): a call outside that window is refused.
+6. **With one database account per server,** the account that owns the register applies version 2 (`timevault-server cluster upgrade`), and the `GRANT UPDATE` of the register in the runbook now names the columns `api_url, public_key, api` too.
+7. **To release:** the version in `cmd\timevault-server\main.go` and `cmd\timevault-server\winres\winres.json` is already 1.2.0, so run `.\scripts\release.ps1` and copy `timevault.exe`, then `timevault.json`, to the release folder.
+
+### Known limits
+
+- **The actions on another server's folders** (back up now, verify, cancel, restore and its preview, the settings and permissions of a folder) are still made on the server that owns the folder (step 3).
+- **The search is the search of one folder**, as on this server; a search of all the folders of all the servers at once (the plan of ADR 0019) is not built.
+- **The traffic between the servers is signed, not encrypted.** It carries the names, sizes and times of files and employee IDs, never their content; the pages of TimeVault have no TLS either.
+- **With one database account for all the servers**, any server can change the register, the public keys of the others included; that is the price of the shared account (see the runbook).
+- **Not verified:** two servers on separate computers through their real nginx, the company's Redis user directory as the owner's source of the person, and a scheduled task with administrator rights as the service. The tests use two complete servers in one process with a fake user directory, and the real program was run twice on one computer against a scratch database.
+
 ## 1.1.0
 
 Several servers that run TimeVault can now **share one database, each in a schema of its own**, and show each other's history ([ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md), step 1 of 3). This version is the read-only part: from the pages of one server, people look at the Time Machine, the file versions, the Backups page, the jobs and the Audit log of the folders of the other servers. Their live view, their search and every action (back up, verify, cancel, restore, the settings of a folder) are still done on the server that owns the folder, and come to the pages of the other servers in the next versions. A server that is not put in a group runs exactly as before, and nothing changes in the schema of a server (there is no new migration of a server).
@@ -493,6 +536,49 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.2.0
+
+**其他服务器文件夹的实时部分**现在可以在组内任何一台服务器的页面中使用：文件浏览、搜索和版本内容的检查（[ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md)，三步中的第 2 步）。用户所在的服务器通过一个签名的服务器间 API，代表这个人向拥有该文件夹的服务器请求；拥有者按它自己的权限判断，并用它自己的磁盘、索引和仓库回答。另外：显示文件夹可以位于隐藏共享上（`\\server\Programs$\...`），`timevault.exe` 有了图标。
+
+### 新增
+
+- **服务器间 API** `POST /api/cluster/v1/{live,search,present}`（`internal/cluster/peer.go`、`internal/server/peer.go`）。调用由调用方的 Ed25519 密钥签名，签名覆盖方法、路径、请求体的 SHA-256、时间、一次性编号、调用方、目标服务器和所代表的人。拥有者用登记表中的公钥检查签名；与它的时钟相差超过 5 分钟、或者已经见过的调用会被拒绝；不报告本版本 API 的服务器会被拒绝；它自己在用户目录中查找这个人（未知或已停用的账号会被拒绝，绝不当作访客），并按这个人在该文件夹上的级别处理。它同时最多处理 4 个来自其他服务器的调用（第 5 个最多等待 2 秒，然后被告知拥有者繁忙）。它从不返回文件内容。通信不加密，与页面一样：其中包含名称、大小、时间和工号。
+- **登记表第 2 版**（`migrations/cluster/0002_peer_api.sql`）：新增 `api_url`、`public_key` 和 `api` 三列，每台服务器与其他列一起报告它们。本版本的服务器启动时，如果它的账号可以修改登记表，就会应用这一版；否则由 `timevault-server cluster upgrade` 应用。在此之前，它读取和报告第 1 版的列；1.1.0 的服务器在升级后的登记表上也能继续工作。
+- **`.env` 中的 `TIMEVAULT_CLUSTER_KEY`**：服务器的私钥（32 字节的种子，Base64）。**`timevault-server cluster keygen`** 会打印一个新的私钥；服务自己报告公钥。没有密钥的服务器既不调用也不响应，其他服务器的文件夹只显示历史。
+- **站点设置 `cluster_url`**：其他服务器调用本服务器所用的地址，即它页面的地址，例如 `http://10.0.0.5/tv`。留空表示 `http://<server_host><base_path>`。它和页面一样经过反向代理（其下的路径 `…/api/cluster/v1/`）。
+- **`timevault-server cluster upgrade`**，以及 `cluster list` 中的 **CALLED AT** 列。
+- **其他服务器文件夹的文件浏览**（`/explorer?server=<名称>&source=<编号>`）：文件夹选择器与时间机器一样按服务器分组；实时列表及其标记、文件夹大小、已删除项目以及搜索都来自拥有者；*服务器 …* 标签说明文件夹在哪里。无法向拥有者请求时，页面会说明原因（离线、旧版本或没有密钥或地址、没有响应、繁忙、调用未被接受、本地管理员），并链接到历史。时间机器中的*现在*点也链接到这里。
+- **`GET /api/v1/files` 和 `GET /api/v1/search` 接受 `server=<名称>`**，回答中带有 `"server"`；无法向拥有者请求时，回答 `503`，代码为 `peer_offline`、`peer_not_callable`、`peer_no_key`、`peer_unreachable`、`peer_busy` 或 `peer_refused`；本地管理员得到 `403 peer_local_admin`。
+- **其他服务器版本的内容由那台服务器检查**：版本页和本服务器的文件夹一样，显示*可用*或*内容缺失*，`GET /api/v1/history/versions` 返回 `content_checked: true`。拥有者无法回答时，仍像以前一样显示*已记录*。
+- **服务器页**为每台服务器提供*文件浏览*按钮；在线但无法调用的服务器带有*仅历史*标签。
+- **显示文件夹可以位于隐藏共享。** 显示文件夹（以及 `restore_display_root`）可以位于名称以 `$` 结尾的共享上，例如 `\\server\Programs$\dash`，这样复制的地址能直接打开文件夹。`IPC$` 和只有 `$` 的共享仍然被拒绝。
+- **`timevault.exe` 的图标和版本信息**：页面的标志，16 到 256 像素（`cmd/timevault-server/winres/`，用 go-winres 执行 `go generate ./cmd/timevault-server`，以 `rsrc_windows_amd64.syso` 链接进程序）。
+- **测试。** `internal/cluster`（签名与校验：签名文本的每一部分、发给其他服务器或来自服务器自身的调用、时钟窗口、重复的调用、其他密钥、一次性编号记忆的上限；客户端对各种回答的处理；第 1 版登记表及其升级；服务器的实时状态）；`internal/server`（两台带各自 HTTP 服务器和密钥的完整服务器：实时列表、搜索、拥有者对所代表的人的权限判断、内容检查、离线、旧版本、没有响应、未签名的调用、拥有者不信任的调用）；`internal/config`（密钥和 `cluster_url`）；`internal/pathutil`、`internal/backup` 和 `internal/service`（隐藏共享）。
+
+### 变更
+
+- **其他服务器文件夹的实时视图、搜索和内容检查不再以 `501 other_server` 拒绝**；各种操作仍然拒绝（立即备份、校验、取消、恢复、文件夹设置：第 3 步）。
+- **本地管理员绝不会被转发**到其他服务器（ADR 0019）：它看到的是它们文件夹的历史，文件浏览上有一条说明。
+- 版本号为 1.2.0。
+
+### 升级说明
+
+1. **不在组内的服务器无需任何操作**：没有新设置，除了隐藏共享上的显示文件夹和图标之外，对它没有任何变化。
+2. **在组内时，请更新所有服务器。** 1.1.0 的服务器在运行 1.2.0 之前显示为*仅历史*，期间历史在两个方向上都能正常查看。
+3. **在组内的每台服务器上：** 运行 `timevault-server cluster keygen`，把它打印的那一行放进 `.env`；把站点设置 `cluster_url` 设为其他服务器能访问到的本服务器页面地址（它们没有 DNS 时用 IP 地址），例如 `timevault-server settings set cluster_url http://10.0.0.5/tv`；重启服务。之后 `timevault-server cluster list` 会在 CALLED AT 下显示这个地址。
+4. **反向代理**必须像页面一样把 `POST <base_path>/api/cluster/v1/*` 转给服务（为整个前缀配置的 `location` 就可以）。服务器之间的调用直接从一台服务器发到另一台的地址，绝不经过环境中的代理。
+5. **各服务器的时钟相差必须在 5 分钟以内**（NTP）：超出这个窗口的调用会被拒绝。
+6. **每台服务器使用各自的数据库账号时，** 由拥有登记表的账号应用第 2 版（`timevault-server cluster upgrade`），运行手册中登记表的 `GRANT UPDATE` 现在也要列出 `api_url, public_key, api` 三列。
+7. **发布：** `cmd\timevault-server\main.go` 和 `cmd\timevault-server\winres\winres.json` 中的版本已是 1.2.0，所以运行 `.\scripts\release.ps1`，先复制 `timevault.exe`，再复制 `timevault.json` 到发布文件夹。
+
+### 已知限制
+
+- **对其他服务器文件夹的操作**（立即备份、校验、取消、恢复及其预览、文件夹的设置和权限）仍然要在拥有该文件夹的服务器上进行（第 3 步）。
+- **搜索是对一个文件夹的搜索**，与在本服务器上一样；一次搜索所有服务器的所有文件夹（ADR 0019 中的计划）没有实现。
+- **服务器之间的通信有签名，但不加密。** 其中包含文件的名称、大小、时间和工号，从不包含文件内容；TimeVault 的页面本身也没有 TLS。
+- **所有服务器共用一个数据库账号时，** 任何一台服务器都能修改登记表，包括其他服务器的公钥；这是共用账号的代价（见运行手册）。
+- **未验证：** 两台位于不同计算机、经过各自真实 nginx 的服务器；拥有者以公司的 Redis 用户目录查找所代表的人；以带管理员权限的计划任务运行服务。测试使用同一进程中的两台完整服务器和一个模拟的用户目录，真实程序在一台计算机上对一个临时数据库运行了两个实例。
 
 ## 1.1.0
 

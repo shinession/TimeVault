@@ -1,0 +1,35 @@
+{
+  "RT_GROUP_ICON": {
+    "APP": {
+      "0000": [
+        "icon_256.png",
+        "icon_128.png",
+        "icon_64.png",
+        "icon_48.png",
+        "icon_32.png",
+        "icon_24.png",
+        "icon_16.png"
+      ]
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "1.2.0.0",
+          "product_version": "1.2.0.0"
+        },
+        "info": {
+          "0409": {
+            "FileDescription": "TimeVault server",
+            "FileVersion": "1.2.0",
+            "InternalName": "timevault",
+            "OriginalFilename": "timevault.exe",
+            "ProductName": "TimeVault",
+            "ProductVersion": "1.2.0"
+          }
+        }
+      }
+    }
+  }
+}

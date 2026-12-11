@@ -12,7 +12,7 @@ import (
 // A new Site setting must be added here: that is how the test knows Load reads it.
 var siteAlternatives = map[string]string{
 	"server_host": "files01", "restore_display_root": `\\files01\restores`, "avatar_url": "/pictures/{id}.png",
-	"base_path": "/tv", "trusted_proxies": "10.0.0.1",
+	"base_path": "/tv", "trusted_proxies": "10.0.0.1", "cluster_url": "http://10.0.0.5/tv",
 	"session_ttl": "2h", "cookie_secure": "true", "sso_host": "sso.example.test", "sso_require_same_ip": "false",
 	"job_workers": "3", "hash_workers": "7", "process_priority": "background",
 	"scheduler_parallel": "2", "scheduler_gap": "5m", "scheduler_rest": "0s", "scheduler_probe": "true", "scheduler_full_scan_every": "12h",

@@ -56,7 +56,7 @@ func TestTheDisplayFolderIsRequiredAndCheckedWhenTheServerHostIsSet(t *testing.T
 		{"no display folder", "", "Enter the display folder"},
 		{"a folder on another server", `\\other.example.test\share\docs`, "other.example.test"},
 		{"a drive path", `D:\Docs`, "is not a valid display folder"},
-		{"an administrative share", `\\tv.example.test\C$\docs`, "is not a valid display folder"},
+		{"the IPC share, which holds no files", `\\tv.example.test\IPC$\docs`, "is not a valid display folder"},
 	} {
 		res, body := add(c.display)
 		if res.StatusCode != http.StatusBadRequest || !strings.Contains(body, c.want) || !strings.Contains(body, `value="Docs"`) {
@@ -74,6 +74,13 @@ func TestTheDisplayFolderIsRequiredAndCheckedWhenTheServerHostIsSet(t *testing.T
 	}
 	if got := sourceNamed(t, bob, "Docs")["display_path"]; got != `\\`+testHost+`\TimeVault\docs` {
 		t.Errorf("stored display folder = %v", got)
+	}
+	// A hidden share (its name ends with $) is a display folder like any other: people reach many folders by one.
+	if res, body := bob.postForm("/settings/sources", url.Values{"name": {"Hidden"}, "display_path": {`\\` + testHost + `\Programs$\hidden`}, "root_path": {t.TempDir()}}); res.StatusCode != http.StatusSeeOther {
+		t.Fatalf("a display folder on a hidden share = %d\n%s", res.StatusCode, body)
+	}
+	if got := sourceNamed(t, bob, "Hidden")["display_path"]; got != `\\`+testHost+`\Programs$\hidden` {
+		t.Errorf("stored display folder on a hidden share = %v", got)
 	}
 
 	// The same rules hold for the API.

@@ -141,7 +141,9 @@ Since 1.1.0 several servers can share one database, each in a schema of its own 
 - **The HTTP layer.** A request is about one server, named by the `server` parameter (`reach`, `internal/server/reach.go`): this one, or another one with a Reader. `access.go` decides what the visitor may see of a folder of that server (`levelAt`: the account's grants stored in that server's schema; the local administrator only browses), `visibility.go` hides the real folders in the texts of that server (`viewerAt`), `pickFolder` makes the folder selector of the Time Machine from all the readable servers, and `scope.go` the tabs of the Backups and Audit pages. Everything that changes something, the live view and the search are wrapped in `thisServerOnly`: a request that names another server is refused with `501` before the handler runs, so a folder number of another server is never used on this one.
 - **`move-schema`** (`internal/db/schema.go`) moves the tables of a server into another schema in one transaction, and the register follows (`Registry.MoveSchema`). A test keeps its list of tables and functions equal to what the migrations create.
 
-Not built yet (steps 2 and 3 of the ADR): the signed server-to-server API (the live view, the search, the check of a version's content and the comparison across servers) and the actions on the owner. The data of another server is only ever read.
+- **The live part (since 1.2.0, step 2).** For a folder of another server, the Explorer, `GET /api/v1/files`, `/search` and the content check of the versions call the owner (`internal/server/peer.go`: `liveAt`, `searchAt`, `checkContent`) through `cluster.Group.Call`, which signs the call with the key of this server (`internal/cluster/peer.go`: `Client`). The owner answers below `/api/cluster/v1/` (`handlePeer`): `Verifier` checks the signature against the register, the person is looked up in the user directory (`peerSession`), and `loadSource` with that person's level decides, before `Service.ListLive`, `Service.Search` or `Reader.HasContent` answer. The keys and the addresses are columns of the register (version 2) that each server reports itself.
+
+Not built yet (step 3 of the ADR, and the parts of step 2 left out): the actions on the owner, a search of all the servers at once and the comparison across servers. The data of another server is only ever read.
 
 ---
 
@@ -288,4 +290,6 @@ MVP 读取的是在线文件系统（`consistency = live_scan`），不使用 VS
 - **HTTP 层。** 一个请求是关于一台服务器的，由 `server` 参数指定（`reach`，`internal/server/reach.go`）：本服务器，或者另一台有 Reader 的服务器。`access.go` 决定访问者能看到那台服务器的文件夹的什么（`levelAt`：账号在那台服务器 schema 中保存的授权；本地管理员只能浏览），`visibility.go` 在那台服务器的文本里隐藏真实文件夹（`viewerAt`），`pickFolder` 用所有可读的服务器生成时间机器的文件夹选择器，`scope.go` 生成备份页和审计页的标签。凡是会改变东西的操作、实时视图和搜索都包在 `thisServerOnly` 里：指明另一台服务器的请求，在处理函数运行之前就以 `501` 拒绝，所以另一台服务器上的文件夹编号绝不会用在本服务器上。
 - **`move-schema`**（`internal/db/schema.go`）在一个事务里把一台服务器的表搬进另一个 schema，登记表随之更新（`Registry.MoveSchema`）。有一个测试保证它的表和函数清单与迁移所建立的一致。
 
-尚未构建（ADR 的第 2、3 步）：带签名的服务器间 API（实时视图、搜索、版本内容检查和跨服务器的对比）以及在拥有者上的操作。另一台服务器的数据只会被读取。
+- **实时部分（自 1.2.0 起，第 2 步）。** 对于另一台服务器的文件夹，文件浏览、`GET /api/v1/files`、`/search` 以及版本的内容检查，通过 `cluster.Group.Call` 调用拥有者（`internal/server/peer.go`：`liveAt`、`searchAt`、`checkContent`），调用由本服务器的密钥签名（`internal/cluster/peer.go`：`Client`）。拥有者在 `/api/cluster/v1/` 之下回答（`handlePeer`）：`Verifier` 用登记表检查签名，在用户目录中查找所代表的人（`peerSession`），由 `loadSource` 按这个人的级别判断，然后才由 `Service.ListLive`、`Service.Search` 或 `Reader.HasContent` 回答。密钥和地址是登记表（第 2 版）中的列，由每台服务器自己报告。
+
+尚未构建（ADR 的第 3 步，以及第 2 步中没有做的部分）：在拥有者上的操作、一次搜索所有服务器，以及跨服务器的对比。另一台服务器的数据只会被读取。

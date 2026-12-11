@@ -1,44 +1,50 @@
 {{define "content"}}
 {{template "flash" .}}
 {{with .Data}}
-{{if .NoSources}}
-<section class="tv-card tv-empty" {{$.Tour "empty"}}>
-  {{template "icon" "folder"}}
-  <h2>{{$.T "explorer.no_sources_title"}}</h2>
-  <p class="tv-muted">{{$.T "explorer.no_sources_text"}}</p>
-  {{if .OtherServers}}<p class="tv-muted tv-small">{{$.T "explorer.other_servers_note"}} <a href="{{url "/servers"}}">{{$.T "nav.servers"}}</a></p>{{end}}
-  <a class="tv-btn tv-btn-primary" href="{{url "/backups"}}">{{$.T "explorer.go_backups"}}</a>
-</section>
-{{else}}
+{{if .Groups}}
 <div class="tv-toolbar">
   <form class="tv-source-form" method="get" action="{{url "/explorer"}}" data-autosubmit>
     <label class="tv-sr-only" for="source-select">{{$.T "common.source"}}</label>
     <select id="source-select" name="source" class="tv-select" {{$.Tour "source"}}>
-      {{range .Sources}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}
+      {{range .Groups}}{{if $.Group}}<optgroup label="{{if .Server}}{{.Server}}{{else}}{{$.T "scope.this"}}{{end}}">{{end}}
+      {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Name}}</option>{{end}}
+      {{if $.Group}}</optgroup>{{end}}{{end}}
     </select>
     <noscript><button class="tv-btn" type="submit">{{$.T "common.go"}}</button></noscript>
   </form>
+  {{if not .NoSources}}
   <form class="tv-search" method="get" action="{{url "/explorer"}}" role="search" {{$.Tour "explorer.search"}}>
     <input type="hidden" name="source" value="{{.Source.ID}}">
+    {{if .Server}}<input type="hidden" name="server" value="{{.Server}}">{{end}}
     <span class="tv-search-icon">{{template "icon" "search"}}</span>
     <input class="tv-search-input" type="search" name="q" value="{{.Query}}" maxlength="256"
            placeholder="{{$.T "explorer.search_placeholder"}}" aria-label="{{$.T "explorer.search"}}" data-search-input>
     <button class="tv-btn" type="submit">{{$.T "explorer.search"}}</button>
   </form>
+  {{end}}
 </div>
-
-{{if .OtherServers}}<p class="tv-muted tv-small" role="note">{{$.T "explorer.other_servers_note"}} <a href="{{url "/servers"}}">{{$.T "nav.servers"}}</a></p>{{end}}
-
+{{end}}
+{{range .Unavailable}}<p class="tv-alert tv-alert-warn" role="note">{{template "icon" "alert"}} {{$.T "servers.unavailable_note" .}}</p>{{end}}
+{{if .NoSources}}
+<section class="tv-card tv-empty" {{$.Tour "empty"}}>
+  {{template "icon" "folder"}}
+  <h2>{{$.T "explorer.no_sources_title"}}</h2>
+  <p class="tv-muted">{{$.T "explorer.no_sources_text"}}</p>
+  <a class="tv-btn tv-btn-primary" href="{{url "/backups" "server" .Server}}">{{$.T "explorer.go_backups"}}</a>
+</section>
+{{else}}
 <nav class="tv-crumbs" aria-label="{{$.T "common.breadcrumb"}}" {{$.Tour "crumbs"}}>
-  <a class="tv-crumb" href="{{url "/explorer" "source" .Source.ID}}">{{template "icon" "home"}}<span>{{.Source.Name}}</span></a>
+  <a class="tv-crumb" href="{{url "/explorer" "source" .Source.ID "server" .Server}}">{{template "icon" "home"}}<span>{{.Source.Name}}</span></a>
   {{range .Crumbs}}
   <span class="tv-crumb-sep" aria-hidden="true">/</span>
   {{if .Last}}<span class="tv-crumb is-current" aria-current="page">{{.Name}}</span>
-  {{else}}<a class="tv-crumb" href="{{url "/explorer" "source" $.Data.Source.ID "path" .Rel}}">{{.Name}}</a>{{end}}
+  {{else}}<a class="tv-crumb" href="{{url "/explorer" "source" $.Data.Source.ID "server" $.Data.Server "path" .Rel}}">{{.Name}}</a>{{end}}
   {{end}}
 </nav>
 {{template "location" $}}
 
+{{if .PeerNote}}<div class="tv-alert tv-alert-warn" role="note">{{template "icon" "alert"}} {{.PeerNote}}
+  <a href="{{url "/history" "source" .Source.ID "server" .Server "path" .Rel}}">{{template "icon" "history"}} {{$.T "explorer.open_history"}}</a></div>{{end}}
 {{if .SourceDown}}<div class="tv-alert tv-alert-error" role="alert">{{$.T "explorer.source_down"}}</div>{{end}}
 {{if .SearchMsg}}<div class="tv-alert tv-alert-warn" role="alert">{{template "icon" "alert"}} {{.SearchMsg}}</div>{{end}}
 
@@ -46,10 +52,11 @@
 <p class="tv-meta" {{$.Tour "explorer.latest"}}>
   {{$.T "explorer.last_backup"}}: <time datetime="{{iso .Latest.CapturedAt}}">{{$.Time .Latest.CapturedAt}}</time>
   <span class="tv-chip tv-chip-{{.Latest.Verification}}">{{$.VerifyLabel .Latest.Verification}}</span>
-  <a href="{{url "/history" "source" .Source.ID "path" .Rel}}">{{template "icon" "history"}} {{$.T "explorer.open_history"}}</a>
+  {{if .Server}}<span class="tv-chip tv-chip-server" title="{{$.T "explorer.on_server_hint" .Server}}">{{$.T "history.on_server" .Server}}</span>{{end}}
+  <a href="{{url "/history" "source" .Source.ID "server" .Server "path" .Rel}}">{{template "icon" "history"}} {{$.T "explorer.open_history"}}</a>
 </p>
 {{else}}
-<div class="tv-alert tv-alert-info">{{$.T "explorer.no_backup_yet"}} <a href="{{url "/backups"}}">{{$.T "explorer.go_backups"}}</a></div>
+<div class="tv-alert tv-alert-info">{{$.T "explorer.no_backup_yet"}} <a href="{{url "/backups" "server" .Server}}">{{$.T "explorer.go_backups"}}</a></div>
 {{end}}
 
 {{if .Query}}
@@ -57,7 +64,7 @@
   <div class="tv-card-head">
     <h2>{{$.T "explorer.results_for" .Query}}</h2>
     {{if .Search}}<span class="tv-muted">{{$.T "explorer.results_count" .Search.Total}}</span>{{end}}
-    <a class="tv-btn tv-btn-ghost" href="{{url "/explorer" "source" .Source.ID}}">{{$.T "explorer.clear_search"}}</a>
+    <a class="tv-btn tv-btn-ghost" href="{{url "/explorer" "source" .Source.ID "server" .Server}}">{{$.T "explorer.clear_search"}}</a>
   </div>
   {{with .Search}}
   {{if .Hits}}
@@ -70,7 +77,7 @@
     </div>
     <div class="tv-list-rows">
     {{range .Hits}}
-    <a class="tv-row" role="listitem" href="{{if .IsDir}}{{url "/explorer" "source" $.Data.Source.ID "path" .Rel}}{{else}}{{url "/versions" "source" $.Data.Source.ID "path" .Rel}}{{end}}">
+    <a class="tv-row" role="listitem" href="{{if .IsDir}}{{url "/explorer" "source" $.Data.Source.ID "server" $.Data.Server "path" .Rel}}{{else}}{{url "/versions" "source" $.Data.Source.ID "server" $.Data.Server "path" .Rel}}{{end}}">
       <span class="c-name">{{if .IsDir}}{{template "icon" "folder"}}{{else}}{{template "icon" "file"}}{{end}}<span class="tv-name">{{.Name}}</span></span>
       <span class="c-type">{{$.TypeOf .Name .IsDir false}}</span>
       <span class="c-path tv-muted">/{{.DirRel}}</span>
@@ -112,7 +119,7 @@
     </div>
     {{else}}
     <a class="tv-row" role="listitem"
-       href="{{if .IsDir}}{{url "/explorer" "source" $.Data.Source.ID "path" (joinRel $.Data.Rel .Name)}}{{else}}{{url "/versions" "source" $.Data.Source.ID "path" (joinRel $.Data.Rel .Name)}}{{end}}">
+       href="{{if .IsDir}}{{url "/explorer" "source" $.Data.Source.ID "server" $.Data.Server "path" (joinRel $.Data.Rel .Name)}}{{else}}{{url "/versions" "source" $.Data.Source.ID "server" $.Data.Server "path" (joinRel $.Data.Rel .Name)}}{{end}}">
       <span class="c-name">{{if .IsDir}}{{template "icon" "folder"}}{{else if .Special}}{{template "icon" "link"}}{{else}}{{template "icon" "file"}}{{end}}<span class="tv-name">{{.Name}}</span></span>
       <span class="c-type">{{$.TypeOf .Name .IsDir .Special}}</span>
       <span class="c-status"><span class="tv-chip tv-chip-{{.Status}}">{{$.LiveLabel .Status}}</span></span>
@@ -138,7 +145,7 @@
   <div class="tv-list" role="list">
     {{range .Listing.Deleted}}
     <a class="tv-row" role="listitem"
-       href="{{if .IsDir}}{{url "/history" "source" $.Data.Source.ID "point" $.Data.Latest.ID "path" (joinRel $.Data.Rel .Name)}}{{else}}{{url "/versions" "source" $.Data.Source.ID "path" (joinRel $.Data.Rel .Name)}}{{end}}">
+       href="{{if .IsDir}}{{url "/history" "source" $.Data.Source.ID "server" $.Data.Server "point" $.Data.Latest.ID "path" (joinRel $.Data.Rel .Name)}}{{else}}{{url "/versions" "source" $.Data.Source.ID "server" $.Data.Server "path" (joinRel $.Data.Rel .Name)}}{{end}}">
       <span class="c-name">{{if .IsDir}}{{template "icon" "folder"}}{{else}}{{template "icon" "file"}}{{end}}<span class="tv-name">{{.Name}}</span></span>
       <span class="c-type">{{$.TypeOf .Name .IsDir false}}</span>
       <span class="c-status"><span class="tv-chip tv-chip-deleted">{{$.T "live.deleted"}}</span></span>

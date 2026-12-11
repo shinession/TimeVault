@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -63,6 +64,11 @@ type Server struct {
 	// of the database (the same clock wrote it), so the clocks of the servers need not agree for this.
 	LastSeen *time.Time
 	SeenAgo  time.Duration
+	// APIURL, PublicKey and API say how the other servers call this one (version 2 of the register, TimeVault 1.2.0): the
+	// address of its pages, its Ed25519 public key in base64, and the number of the server-to-server API it answers (0 for
+	// none). They are empty and 0 for a server of an earlier version, and in a register that has not been upgraded yet.
+	APIURL, PublicKey string
+	API               int
 }
 
 // Report is what a server tells the register about itself each time it reports.
@@ -70,6 +76,10 @@ type Report struct {
 	Version                                         string
 	RepositoryID                                    string
 	RepositoryRoot, RestoreRoot, RestoreDisplayRoot string
+	// APIURL, PublicKey and API say how the other servers call this one; API is 0 (and the other two empty) when it
+	// cannot be called. They are written only in a register of version 2.
+	APIURL, PublicKey string
+	API               int
 }
 
 // Registry reads and writes the register. Every statement names the schema of the register, so the search path of the pool
@@ -77,6 +87,10 @@ type Report struct {
 type Registry struct {
 	pool   *pgxpool.Pool
 	schema string
+	// peer says that the register has the columns of version 2 (api_url, public_key, api). Until Detect finds them, the
+	// register is read and written with the columns of version 1, so that a register that has not been upgraded yet keeps
+	// working for every version.
+	peer atomic.Bool
 }
 
 // NewRegistry returns the register in schema; an empty schema is db.RegistrySchema, which is what every installation uses
@@ -113,6 +127,22 @@ func Install(ctx context.Context, url, schema string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cluster: make the schema %s of the register: %w", schema, err)
 	}
+	return migrateRegister(ctx, url, schema)
+}
+
+// Upgrade applies the migrations of the register that it does not have yet, in a register that exists, and returns the ones
+// it applied. url is the connection URL of an account that may change the register (its owner).
+func Upgrade(ctx context.Context, url, schema string) ([]string, error) {
+	if schema == "" {
+		schema = db.RegistrySchema
+	}
+	if err := db.ValidSchemaName(schema); err != nil {
+		return nil, err
+	}
+	return migrateRegister(ctx, url, schema)
+}
+
+func migrateRegister(ctx context.Context, url, schema string) ([]string, error) {
 	pool, err := db.Connect(ctx, url, db.Options{MaxConns: 1, SearchPath: schema})
 	if err != nil {
 		return nil, err
@@ -120,6 +150,22 @@ func Install(ctx context.Context, url, schema string) ([]string, error) {
 	defer pool.Close()
 	return db.Migrate(ctx, pool, migrations.ClusterFS)
 }
+
+// Detect looks whether the register has the columns of version 2, and reads and writes them from then on. It is called when
+// the register is opened and before each report, so that a register that another server upgrades is used fully soon after.
+func (r *Registry) Detect(ctx context.Context) error {
+	var ok bool
+	err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_schema = $1 AND table_name = 'servers' AND column_name = 'api')`, r.schema).Scan(&ok)
+	if err != nil {
+		return fmt.Errorf("cluster: look at the columns of the register: %w", err)
+	}
+	r.peer.Store(ok)
+	return nil
+}
+
+// PeerColumns says whether the register is read with the columns of version 2.
+func (r *Registry) PeerColumns() bool { return r.peer.Load() }
 
 // Exists tells whether the register has been installed.
 func (r *Registry) Exists(ctx context.Context) (bool, error) {
@@ -133,11 +179,18 @@ func (r *Registry) Exists(ctx context.Context) (bool, error) {
 const serverColumns = `name, schema, version, contract, repository_id, repository_root, restore_root, restore_display_root,
 	registered_at, registered_by, last_seen, extract(epoch FROM (now() - last_seen))::float8`
 
+// peerColumns are the columns of version 2 of the register; a register of version 1 gives the values a server of an earlier
+// version has.
+const (
+	peerColumns   = `, api_url, public_key, api`
+	noPeerColumns = `, ''::text, ''::text, 0`
+)
+
 func scanServer(row pgx.Row) (Server, error) {
 	var s Server
 	var ago *float64
 	if err := row.Scan(&s.Name, &s.Schema, &s.Version, &s.Contract, &s.RepositoryID, &s.RepositoryRoot, &s.RestoreRoot,
-		&s.RestoreDisplayRoot, &s.RegisteredAt, &s.RegisteredBy, &s.LastSeen, &ago); err != nil {
+		&s.RestoreDisplayRoot, &s.RegisteredAt, &s.RegisteredBy, &s.LastSeen, &ago, &s.APIURL, &s.PublicKey, &s.API); err != nil {
 		return Server{}, err
 	}
 	if ago != nil {
@@ -148,7 +201,11 @@ func scanServer(row pgx.Row) (Server, error) {
 
 // List returns the servers of the register, by name.
 func (r *Registry) List(ctx context.Context) ([]Server, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+serverColumns+` FROM `+r.table()+` ORDER BY name`)
+	cols := noPeerColumns
+	if r.peer.Load() {
+		cols = peerColumns
+	}
+	rows, err := r.pool.Query(ctx, `SELECT `+serverColumns+cols+` FROM `+r.table()+` ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("cluster: list the servers: %w", err)
 	}
@@ -212,11 +269,14 @@ func (r *Registry) MoveSchema(ctx context.Context, from, to string) (name string
 // Heartbeat records that the server of the schema is alive and what it says about itself, and says whether the schema is in
 // the register. It changes the row of that schema only, and the time is the clock of the database.
 func (r *Registry) Heartbeat(ctx context.Context, schema string, rep Report) (bool, error) {
+	set, args := ``, []any{schema, rep.Version, Contract, rep.RepositoryID, rep.RepositoryRoot, rep.RestoreRoot, rep.RestoreDisplayRoot}
+	if r.peer.Load() {
+		set, args = `, api_url = $8, public_key = $9, api = $10`, append(args, rep.APIURL, rep.PublicKey, rep.API)
+	}
 	tag, err := r.pool.Exec(ctx,
 		`UPDATE `+r.table()+` SET version = $2, contract = $3, repository_id = $4, repository_root = $5, restore_root = $6,
-		        restore_display_root = $7, last_seen = now()
-		 WHERE schema = $1`,
-		schema, rep.Version, Contract, rep.RepositoryID, rep.RepositoryRoot, rep.RestoreRoot, rep.RestoreDisplayRoot)
+		        restore_display_root = $7, last_seen = now()`+set+`
+		 WHERE schema = $1`, args...)
 	if err != nil {
 		return false, fmt.Errorf("cluster: report: %w", err)
 	}

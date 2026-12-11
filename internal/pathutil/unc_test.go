@@ -29,6 +29,9 @@ func TestParseUNC(t *testing.T) {
 		{"non-ASCII names", `\\srv\共享\报告 2024\年度.docx`, `\\srv\共享\报告 2024\年度.docx`, "srv", "共享", []string{"报告 2024", "年度.docx"}},
 		{"share of 80 characters", `\\srv\` + strings.Repeat("s", 80), `\\srv\` + strings.Repeat("s", 80), "srv", strings.Repeat("s", 80), nil},
 		{"a folder ending in $ is fine", `\\srv\share\archive$`, `\\srv\share\archive$`, "srv", "share", []string{"archive$"}},
+		{"a hidden share", `\\fs01\Programs$\Python\dash`, `\\fs01\Programs$\Python\dash`, "fs01", "Programs$", []string{"Python", "dash"}},
+		{"an administrative share", `\\srv\D$\TimeVault`, `\\srv\D$\TimeVault`, "srv", "D$", []string{"TimeVault"}},
+		{"a hidden share alone", `//srv/ADMIN$/`, `\\srv\ADMIN$`, "srv", "ADMIN$", nil},
 	}
 	for _, c := range cases {
 		got, err := ParseUNC(c.in)
@@ -61,9 +64,9 @@ func TestParseUNCRejects(t *testing.T) {
 		"no share":                    `\\srv`,
 		"no share but a separator":    `\\srv\`,
 		"empty share":                 `\\srv\\folder`,
-		"hidden share":                `\\srv\C$\Users`,
-		"administrative share":        `\\srv\ADMIN$`,
 		"ipc share":                   `\\srv\IPC$\x`,
+		"ipc share in other letters":  `\\srv\ipc$`,
+		"a share that is only $":      `\\srv\$\x`,
 		"share too long":              `\\srv\` + strings.Repeat("s", 81),
 		"share with a colon":          `\\srv\sh:are`,
 		"share with a star":           `\\srv\sh*are`,
@@ -126,7 +129,7 @@ func TestParseUNCErrorsNeverEchoTheText(t *testing.T) {
 		`\\hunter2*host\share`,
 		`\\srv\hunter2*share`,
 		`\\srv\share\hunter2*`,
-		`\\srv\hunter2$`,
+		`\\srv\hunter2:$`,
 		`\\srv\share\hunter2\..\x`,
 		`\\srv\share\CON`,
 		`hunter2`,
@@ -200,7 +203,7 @@ func TestParseUNCAcceptsOnlyCleanPaths(t *testing.T) {
 		if err != nil || again.String() != s || again.Host != u.Host || again.Share != u.Share {
 			t.Fatalf("ParseUNC(%q) = %q, which does not parse to itself: %v", in, s, err)
 		}
-		if n := utf8.RuneCountInString(s); n > MaxUNCLength || strings.ContainsAny(s, "/*?:\"<>|\x00\t\n") || strings.HasSuffix(s, `\`) || strings.HasSuffix(u.Share, "$") {
+		if n := utf8.RuneCountInString(s); n > MaxUNCLength || strings.ContainsAny(s, "/*?:\"<>|\x00\t\n") || strings.HasSuffix(s, `\`) || u.Share == "$" || strings.EqualFold(u.Share, "IPC$") {
 			t.Fatalf("ParseUNC(%q) accepted %q", in, s)
 		}
 		if ValidateName(u.Share) != nil || ValidateHost(u.Host) != nil {

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document lists the security controls that exist in TimeVault (version 1.1.0) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
+This document lists the security controls that exist in TimeVault (version 1.2.0) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
 
 ## Controls that exist
 
@@ -39,10 +39,19 @@ Servers that share a database form **one trust domain**, as the Redis user direc
 - **What a server reads of another.** The catalog, the jobs, the restore results and the audit trail of the other server's schema, through a read-only pool (`default_transaction_read_only`, a statement timeout) of its own database account; the program has only read methods for it. Nothing of the other server's disk, repository or Site settings is read, and no file content crosses servers. That a server cannot **write** another one's schema is the job of the rights of the database account: with one account for all the servers there is no such protection (the runbook gives the grants for an account of each server, and a test checks that they are enough for every read and give nothing more).
 - **Who sees what.** Permissions are the grants stored in each folder's own schema and the visitor's account in the shared user directory, checked by the server the visitor is on for every list and page: a folder that may not be browsed is "not found". `admin` accounts have full reach on every server; the local administrator is not known on another server, may only browse there, never sees a real folder of it and never acts on it.
 - **Real folders.** The texts of another server (errors, job logs, audit details, the reasons files were not captured) have its folders replaced by display folders for everybody but the administrators of the user directory, using the folders that server reported; when the folder map cannot be made nothing is shown (the rule for the texts of this server).
-- **Nothing is changed on another server.** The live view, the search and every action are refused for another server (`501`) before any handler runs, in the API and on the pages, and no page offers them; so the number of a folder of another server cannot be taken for the folder of this server that has the same number.
+- **Nothing is changed on another server.** Every action is refused for another server (`501`) before any handler runs, in the API and on the pages, and no page offers them; so the number of a folder of another server cannot be taken for the folder of this server that has the same number. Since 1.2.0 the live view, the search and the content check are asked of the owner (next section).
 - **The register** can be written by the accounts of the servers only in its report columns (with the grants of the runbook) and by the account that registers servers. Any server that has the grant can change the report columns of any row, not only its own (no row-level security); nothing in it is a key or a secret in this version, but the keys of the server-to-server API of step 2 will need row-level protection.
 - **Names.** Server names and schema names are lower case, letters, digits and (for schemas) underscores, checked by the register (`CHECK` constraints) and by the program; a schema name is always quoted as an identifier in SQL, and the `server` parameter of a request is only compared with the names in the register, never used in a query.
-- **Gaps.** The server-to-server API does not exist yet (step 2). A server that is broken into can read the history (names, sizes, times, hashes, jobs, audit events) of every server of the group, and, with one shared database account, change it. The load of reading other servers is bounded by the size of the pool and the statement timeout, and was not tested at scale.
+- **Gaps.** A server that is broken into can read the history (names, sizes, times, hashes, jobs, audit events) of every server of the group, and, with one shared database account, change it. The load of reading other servers is bounded by the size of the pool and the statement timeout, and was not tested at scale.
+
+## Server-to-server API (1.2.0)
+
+Since 1.2.0 a server asks the server that owns a folder for its live view, its search and the content of its versions (`POST /api/cluster/v1/live`, `/search`, `/present`; [ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md#what-step-2-built-version-120)). The owner, which runs with administrator rights for its index, now also answers calls from other servers. What protects it:
+
+- **Signed calls.** Every call is signed with the Ed25519 key of the caller (`TIMEVAULT_CLUSTER_KEY`, secret, in its `.env`) over the method, the path, the SHA-256 of the body, the time, a one-time number, the caller, the server it is for and the person. The owner checks the signature against the public key that the caller reports in the register, and refuses a call that is more than 5 minutes from its clock, a number it has seen, a call for another server, a call from itself, and a caller that does not report the API of this version. Every refusal is the same `401` to the caller, and the reason is in the owner's log.
+- **The person is the owner's to judge.** The owner looks the employee ID up in its own user directory: an unknown or deactivated account is refused, never treated as a visitor, and the role comes from the directory, not from the call. It then applies that person's level on the folder from its own grants, exactly as on its own pages. The local administrator of a server is never forwarded.
+- **What it answers.** Names, sizes, times, markers and whether content exists; never the content of a file, and no real folder (paths are relative to the monitored folder). At most 4 calls of other servers are served at once, and a body is at most 8 MiB.
+- **Gaps.** The traffic is **not encrypted** (decided by the owner on 2026-12-11): someone who can read the network between the servers sees file names, sizes and employee IDs, as for the pages of TimeVault, which have no TLS either; a signed call cannot be changed or replayed. **The keys are reported by the servers themselves** in the register: with one database account for all the servers (the owner's choice) any server, or anyone with that account, can replace another server's public key and then sign as that server; with an account for each server the rows of the register are still not protected one by one. The calls bypass the sign-in limits of the pages (they carry no password).
 
 ## Gaps and limits (do not rely on the MVP for these)
 
@@ -83,7 +92,7 @@ Servers that share a database form **one trust domain**, as the Redis user direc
 
 ## 概述
 
-本文档列出 TimeVault（1.1.0 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
+本文档列出 TimeVault（1.2.0 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
 
 ## 已有的控制
 
@@ -120,10 +129,19 @@ Servers that share a database form **one trust domain**, as the Redis user direc
 - **一台服务器读取另一台的什么。** 另一台服务器 schema 中的目录库、任务、恢复结果和审计日志，通过它自己数据库账号的只读连接池（`default_transaction_read_only`、语句超时）读取；程序对它只有读取方法。另一台服务器的磁盘、仓库和站点设置一概不读，文件内容也不会在服务器之间传输。一台服务器不能**写**另一台的 schema，这要靠数据库账号的权限：所有服务器用同一个账号时没有这层保护（运维手册给出了每台服务器各用一个账号时的授权，并且有一个测试检查这些授权足够支持每一次读取，又不多给任何权限）。
 - **谁能看到什么。** 权限是保存在每个文件夹自己 schema 中的授权，加上访问者在共用用户目录中的账号，由访问者所在的那台服务器在每个列表和页面上检查：不能浏览的文件夹是"未找到"。`admin` 账号对每台服务器都有完全的权限；本地管理员在另一台服务器上是不被认识的，只能浏览，看不到那里的任何真实文件夹，也不能在那里做任何操作。
 - **真实文件夹。** 另一台服务器的文本（错误、任务日志、审计详情、文件未被采集的原因）里的文件夹，除用户目录中的管理员外，对所有人都替换成显示文件夹，依据的是那台服务器所报告的文件夹；生成不了文件夹映射时，什么都不显示（与本服务器自己的文本相同的规则）。
-- **不会在另一台服务器上改变任何东西。** 实时视图、搜索和所有操作，对另一台服务器都会在任何处理函数运行之前被拒绝（`501`），API 和页面都一样，也没有页面提供它们；所以另一台服务器上文件夹的编号，不会被当成本服务器上编号相同的文件夹。
+- **不会在另一台服务器上改变任何东西。** 所有操作对另一台服务器都会在任何处理函数运行之前被拒绝（`501`），API 和页面都一样，也没有页面提供它们；所以另一台服务器上文件夹的编号，不会被当成本服务器上编号相同的文件夹。自 1.2.0 起，实时视图、搜索和内容检查会向拥有者请求（见下一节）。
 - **登记表**只有各服务器的账号能写它的报告列（用运维手册里的授权时），以及登记服务器的账号。任何有授权的服务器都能修改任何一行的报告列，而不只是它自己的那一行（没有行级安全）；这个版本里它里面没有任何密钥或机密，但第 2 步中服务器间 API 的密钥，需要行级的保护。
 - **名称。** 服务器名称和 schema 名只能用小写字母、数字和（schema 还可以用）下划线，由登记表（`CHECK` 约束）和程序检查；SQL 中 schema 名总是作为标识符加引号，请求的 `server` 参数只和登记表里的名称比较，绝不用于查询。
-- **缺口。** 服务器间 API 还不存在（第 2 步）。被攻破的服务器可以读取组内每台服务器的历史（名称、大小、时间、哈希、任务、审计事件），在共用同一个数据库账号时还可以修改它们。读取其他服务器的负载受连接池大小和语句超时限制，没有做过大规模测试。
+- **缺口。** 被攻破的服务器可以读取组内每台服务器的历史（名称、大小、时间、哈希、任务、审计事件），在共用同一个数据库账号时还可以修改它们。读取其他服务器的负载受连接池大小和语句超时限制，没有做过大规模测试。
+
+## 服务器间 API（1.2.0）
+
+自 1.2.0 起，服务器会向拥有某个文件夹的服务器请求它的实时视图、搜索和版本内容（`POST /api/cluster/v1/live`、`/search`、`/present`；[ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md#第-2-步建成了什么120-版)）。拥有者为了索引以管理员权限运行，现在还要响应来自其他服务器的调用。保护它的措施：
+
+- **签名的调用。** 每个调用都用调用方的 Ed25519 密钥（`TIMEVAULT_CLUSTER_KEY`，机密，在它的 `.env` 中）签名，签名覆盖方法、路径、请求体的 SHA-256、时间、一次性编号、调用方、目标服务器和所代表的人。拥有者用调用方在登记表中报告的公钥检查签名，并拒绝：与它的时钟相差超过 5 分钟的调用、见过的编号、发给其他服务器的调用、来自它自己的调用，以及没有报告本版本 API 的调用方。每一种拒绝对调用方都是同样的 `401`，原因记在拥有者的日志里。
+- **所代表的人由拥有者判断。** 拥有者在它自己的用户目录中查找工号：未知或已停用的账号会被拒绝，绝不当作访客；角色来自用户目录，而不是调用中的内容。然后按它自己的授权，对这个人在该文件夹上的级别进行判断，与在它自己的页面上完全一样。服务器的本地管理员绝不会被转发。
+- **它回答什么。** 名称、大小、时间、标记以及内容是否存在；从不返回文件内容，也不返回真实文件夹（路径都相对于监控文件夹）。同时最多处理 4 个来自其他服务器的调用，请求体最多 8 MiB。
+- **缺口。** 通信**不加密**（所有者于 2026-12-11 决定）：能读取服务器之间网络的人可以看到文件名、大小和工号，与 TimeVault 的页面一样（页面也没有 TLS）；签名的调用不能被篡改或重放。**密钥由服务器自己报告**到登记表：所有服务器共用一个数据库账号时（所有者的选择），任何一台服务器、或者任何拥有该账号的人，都可以替换另一台服务器的公钥，然后以那台服务器的身份签名；即使每台服务器各用一个账号，登记表的行也没有逐行保护。这些调用不受页面登录次数限制的约束（它们不携带密码）。
 
 ## 缺口与限制（这些方面请勿依赖 MVP）
 

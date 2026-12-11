@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -200,9 +201,15 @@ func TestGroupPagesShowTheHistoryOfTheOtherServers(t *testing.T) {
 	}
 	mustContain(t, "/servers", body, "alpha", "beta", "this server", "Online", "1.1.0")
 	assertCSPClean(t, "/servers", body)
-	// The nav offers the page; the Explorer says where the folders of the other servers are.
+	// The nav offers the page; the Explorer lists the folders of both servers, like the Time Machine.
 	_, explorer := user.get("/explorer")
-	mustContain(t, "/explorer", explorer, `href="/servers"`, "no live view here")
+	mustContain(t, "/explorer", explorer, `href="/servers"`, `<optgroup label="beta">`, `value="beta:`+itoa(g.betaSource)+`"`)
+	// This server has no key, so a folder of beta shows why its live view is not here, and where its history is.
+	res, explorer = user.get(g.betaPath("/explorer", "source", itoa(g.betaSource)))
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("the Explorer of a folder of beta = %d", res.StatusCode)
+	}
+	mustContain(t, "the Explorer of a folder of beta", explorer, "This server has no key", "Server beta", `href="/history?server=beta&amp;source=`+itoa(g.betaSource)+`"`)
 
 	// The folder selector lists both servers' folders, the number of a folder is only meaningful with its server.
 	_, home := user.get("/history")
@@ -216,8 +223,9 @@ func TestGroupPagesShowTheHistoryOfTheOtherServers(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("history of beta = %d", res.StatusCode)
 	}
-	mustContain(t, "history of beta", body, "Beta files", "a.txt", "docs", "Server beta", `tv-point-now is-disabled`, "A restore is made on the server that owns the folder")
-	mustNotContain(t, "history of beta", body, `action="/restore/preview"`, `href="/explorer?`)
+	// "Now" opens the live view of the folder, which is asked of beta.
+	mustContain(t, "history of beta", body, "Beta files", "a.txt", "docs", "Server beta", `href="/explorer?server=beta&amp;source=`+itoa(g.betaSource)+`"`, "A restore is made on the server that owns the folder")
+	mustNotContain(t, "history of beta", body, `action="/restore/preview"`, `tv-point-now is-disabled`)
 	assertCSPClean(t, "history of beta", body)
 	_, body = user.get("/history?source=beta:" + itoa(g.betaSource) + "&path=docs")
 	mustContain(t, "history of beta, written server:number", body, "b.txt", "Beta files")
@@ -230,8 +238,8 @@ func TestGroupPagesShowTheHistoryOfTheOtherServers(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("versions of beta = %d", res.StatusCode)
 	}
-	mustContain(t, "versions of beta", body, "Recorded", "a.txt", `href="/history?`)
-	mustNotContain(t, "versions of beta", body, `action="/restore/preview"`, "Content missing", `href="/explorer?`)
+	mustContain(t, "versions of beta", body, "Recorded", "a.txt", `href="/history?`, `href="/explorer?server=beta&amp;source=`+itoa(g.betaSource)+`"`)
+	mustNotContain(t, "versions of beta", body, `action="/restore/preview"`, "Content missing")
 	// The same file of this server, which was never backed up, is not there under that number.
 	if res, _ := user.get("/versions?source=" + itoa(g.betaSource) + "&path=a.txt"); res.StatusCode != http.StatusNotFound {
 		t.Errorf("versions of this server's folder with the number of beta's = %d, want 404", res.StatusCode)
@@ -353,12 +361,15 @@ func TestGroupRefusesToChangeAnythingOnAnotherServer(t *testing.T) {
 			t.Errorf("POST %s for another server = %d, want 501", path, res.StatusCode)
 		}
 	}
-	if res, _ := user.get("/explorer?server=beta&source=" + id); res.StatusCode != http.StatusNotImplemented {
-		t.Errorf("the live view of another server = %d, want 501", res.StatusCode)
+	// The live reads of a folder of another server are asked of that server (cluster_live_test.go); this server has no key.
+	for _, path := range []string{"/api/v1/files?server=beta&source_id=" + id, "/api/v1/search?server=beta&source_id=" + id + "&q=a"} {
+		if status, out := user.api("GET", path, nil); status != http.StatusServiceUnavailable || !strings.Contains(fmt.Sprint(out), "peer_no_key") {
+			t.Errorf("GET %s without a key = %d %v, want 503 peer_no_key", path, status, out)
+		}
 	}
 	for _, c := range []struct{ method, path string }{
 		{"POST", "/api/v1/backups?server=beta"}, {"POST", "/api/v1/restores/preview?server=beta"}, {"POST", "/api/v1/restores?server=beta"},
-		{"PATCH", "/api/v1/sources/" + id + "?server=beta"}, {"GET", "/api/v1/files?server=beta&source_id=" + id}, {"GET", "/api/v1/search?server=beta&source_id=" + id + "&q=a"},
+		{"PATCH", "/api/v1/sources/" + id + "?server=beta"},
 	} {
 		var payload any
 		if c.method != "GET" {
@@ -513,9 +524,9 @@ func TestAServerOnItsOwnHasNoServersPage(t *testing.T) {
 	if res, _ := user.get("/history?server=beta"); res.StatusCode != http.StatusNotFound {
 		t.Errorf("a server name on a server that is on its own = %d, want 404", res.StatusCode)
 	}
-	// The name that would be this server's own is not special without a group.
-	if res, _ := user.get("/explorer?server=beta"); res.StatusCode != http.StatusNotImplemented {
-		t.Errorf("explorer with a server name = %d, want 501", res.StatusCode)
+	// The Explorer knows no other server either.
+	if res, _ := user.get("/explorer?server=beta"); res.StatusCode != http.StatusNotFound {
+		t.Errorf("explorer with a server name = %d, want 404", res.StatusCode)
 	}
 }
 

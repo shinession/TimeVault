@@ -28,7 +28,7 @@ func TestParseDisplayPath(t *testing.T) {
 	if err != nil || u.String() != `\\srv\TimeVault\monitor` {
 		t.Fatalf("ParseDisplayPath = %v, %v", u, err)
 	}
-	for _, bad := range []string{``, `D:\TimeVault\monitor`, `\\srv`, `\\srv\C$\x`, `\\srv\share\..\x`, `\\srv\share\a*b`} {
+	for _, bad := range []string{``, `D:\TimeVault\monitor`, `\\srv`, `\\srv\IPC$\x`, `\\srv\share\..\x`, `\\srv\share\a*b`} {
 		_, err := ParseDisplayPath(bad)
 		var se *SourceError
 		if !errors.As(err, &se) || !errors.Is(err, ErrInvalidSource) {
@@ -73,7 +73,7 @@ func TestPrepareSourceDisplayPath(t *testing.T) {
 		t.Errorf("an empty display path on an update = %q, %v; want it removed", got.DisplayPath, err)
 	}
 
-	for _, bad := range []string{`D:\TimeVault\monitor`, `monitor`, `\\srv`, `\\srv\ADMIN$`, `\\srv\share\a|b`, `\\srv\share\x\\y`} {
+	for _, bad := range []string{`D:\TimeVault\monitor`, `monitor`, `\\srv`, `\\srv\IPC$`, `\\srv\share\a|b`, `\\srv\share\x\\y`} {
 		_, errNew := e.eng.PrepareSource(ctx, SourceRequest{Name: "n", RootPath: fresh, DisplayPath: bad}, "tester")
 		_, errUpdate := e.eng.PrepareSourceUpdate(ctx, e.src, SourceRequest{Name: "n", DisplayPath: bad})
 		for what, err := range map[string]error{"PrepareSource": errNew, "PrepareSourceUpdate": errUpdate} {

@@ -61,9 +61,11 @@ func ValidateHost(name string) error {
 // ParseUNC parses a network path such as \\server\share\folder. Either slash may
 // separate the parts; spaces around the text and one trailing separator are
 // dropped. The host must pass ValidateHost, the share must be a valid Windows
-// name that does not end with $ (hidden and administrative shares are not for
-// users) and every folder below it must pass ValidateName. The result holds
-// the text as typed, only the separators are normalised.
+// name and every folder below it must pass ValidateName. A hidden share, whose
+// name ends with $ (\\server\Programs$), is allowed, because people reach many
+// folders by one and the copied address must open them; IPC$, which holds no
+// files, and a share that is only "$" are not. The result holds the text as
+// typed, only the separators are normalised.
 //
 // Errors wrap ErrInvalidUNC, say what is wrong and never contain the text, so
 // they are safe to log.
@@ -101,8 +103,8 @@ func ParseUNC(raw string) (UNC, error) {
 	switch {
 	case utf8.RuneCountInString(share) > maxShareLength:
 		return UNC{}, uncError("the share name is longer than %d characters", maxShareLength)
-	case strings.HasSuffix(share, "$"):
-		return UNC{}, uncError("the share name must not end with $: hidden and administrative shares are not allowed")
+	case share == "$" || strings.EqualFold(share, "IPC$"):
+		return UNC{}, uncError("the share name is not a share of folders")
 	case ValidateName(share) != nil:
 		return UNC{}, uncError("the share name is not a valid Windows name")
 	}

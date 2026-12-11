@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted on 2026-11-22 as a design, and amended the same day with two decisions: the live view and the actions happen on the server the person is signed in to, and the first server can be moved into a schema of its own with one command. **Step 1 is built (version 1.1.0); steps 2 and 3 are not:** each step is a release with its own tests and documentation, and "What step 1 built" below says what was built and where it differs from the plan. It builds on [0017](./0017-site-settings-in-the-database.md) (settings per server) and [0018](./0018-native-ntfs-index-replaces-everything.md) (the index that answers "what is on the disk now"), and it extends the one-server-one-database model of [0001](./0001-recovery-point-history-model.md) and [0006](./0006-settings-in-env-and-database-and-scheduled-backups.md).
+Accepted on 2026-11-22 as a design, and amended the same day with two decisions: the live view and the actions happen on the server the person is signed in to, and the first server can be moved into a schema of its own with one command. **Step 1 is built (version 1.1.0) and step 2 is built (version 1.2.0); step 3 is not:** each step is a release with its own tests and documentation, and "What step 1 built" and "What step 2 built" below say what was built and where it differs from the plan. It builds on [0017](./0017-site-settings-in-the-database.md) (settings per server) and [0018](./0018-native-ntfs-index-replaces-everything.md) (the index that answers "what is on the disk now"), and it extends the one-server-one-database model of [0001](./0001-recovery-point-history-model.md) and [0006](./0006-settings-in-env-and-database-and-scheduled-backups.md).
 
 ## Context
 
@@ -31,7 +31,7 @@ Accepted on 2026-11-22 as a design, and amended the same day with two decisions:
 - **The entry.** Every server can show all the servers, because every server reads the registry and the other schemas. The people are given one address, an alias for one of them, and the others stay reachable. A session belongs to the server that made it; **the servers do not share the session key**, because with it a server that is broken into could forge the local administrator of every other. The company single sign-on makes the step to another server one click.
 - **When a server is offline,** that is, it has not reported for about two minutes, its history is browsed as usual, and the live view, the search and every action say "server offline". No request waits longer than the limits of the other calls (2 to 3 seconds).
 
-## Steps (step 1 built in 1.1.0; steps 2 and 3 planned)
+## Steps (step 1 built in 1.1.0, step 2 in 1.2.0; step 3 planned)
 
 1. **A read-only view of all the servers.** The registry and the heartbeat, the schemas and the roles with their documentation, the read pools and the contract, the `move-schema` command, an "All servers" page, the Time Machine, the versions, the backups and jobs and the audit log for the folders of other servers, and the display of other servers' texts without their real folders. The folders of other servers are listed and their history is browsed in this server's pages; their live Explorer, search and actions say that they come with the next steps (a note, not a link). A version's content is shown as "recorded" (what the `objects` table says) and not as checked. A standalone server is unchanged.
 2. **The live part, in the pages of the server the person is on.** The signed server-to-server API for the live listing, the folder sizes, the check of a version's content and the search of current files; the Explorer, the sizes, the search and the comparison of other servers' folders in this server's pages; the decision about encrypting the traffic.
@@ -51,6 +51,20 @@ The decisions above stand. Where the build made a choice that the plan left open
 - **The read side needs nine tables** (listed in the runbook); a test checks that the grants for them are enough for every read of the pages and give nothing more.
 - **`move-schema`** also changes the register entry of the server. `check-config` stays offline (the updater runs it before it replaces the program) and does not report the schema; the preview of `move-schema` does.
 - **Not built, as planned:** the signed server-to-server API, the live view, the search and the comparison across servers (step 2), the actions (step 3), and protection of the rows of the register one by one.
+
+## What step 2 built (version 1.2.0)
+
+Decided with the owner on 2026-12-11: the live part of another server's folders is asked of that server as planned, the traffic is signed and **not encrypted**, and the servers may share one database account.
+
+- **The calls.** `POST /api/cluster/v1/live`, `/search` and `/present`, with a JSON body and no query string, so that the signature covers everything the owner reads (the reverse proxy in front of the owner may rewrite a query; it does not change the path below the prefix). The owner answers JSON, with the message key of the error (the keys of the pages) for a refusal.
+- **The signature** covers a fixed domain text, the method, the path as the owner sees it, the SHA-256 of the body, the time (Unix seconds), a one-time number of 16 random bytes, the caller, the server it is for and the person (the employee ID, empty for a visitor who is not signed in). The owner refuses a call more than **5 minutes** from its clock, a number it has seen (remembered for twice that window, at most 200,000 numbers), a call for another server, a call from itself, and a caller that does not report the API of this version with a key.
+- **The person** is looked up by the owner in its user directory (`Identify`, as for the single sign-on): an unknown or deactivated account is refused, never taken for a visitor, and its role comes from the directory, not from the call. The local administrator is never forwarded (the caller does not call for it; the page says so).
+- **The keys and the addresses are reported by each server itself,** with its other columns, every 30 seconds: `api_url` (the Site setting `cluster_url`, or `http://<server_host><base_path>`), `public_key` and `api` (version 2 of the register, `migrations/cluster/0002_peer_api.sql`). The plan had an administrator register the key and a server unable to change its own row. With one database account for all the servers, as the owner chose, any server can change the register anyway, so a separate registration of keys would add a step without adding protection; with separate accounts the rows are still not protected one by one (see step 1). A server applies the migration of the register when it starts if its account may; otherwise `timevault-server cluster upgrade` does it, and until then the register is read and written with the columns of version 1.
+- **The private key** is `TIMEVAULT_CLUSTER_KEY` in `.env` (the 32-byte seed, base64), made by `timevault-server cluster keygen`. Without a key a server neither calls nor answers.
+- **Limits.** The owner serves at most 4 calls of other servers at once; a fifth waits up to 2 seconds and is then told that the owner is busy. The caller waits at most 30 seconds for a listing (it reads the disk of the owner, and a large folder takes longer than the 2 to 3 seconds of the plan), 20 for a search and 10 for a content check. A server that the register shows offline is not called at all, so an offline owner costs no waiting.
+- **The pages.** The Explorer has the folder selector grouped by server, and shows the live listing, the folder sizes, the deleted items and the search of a folder of another server; when the owner cannot be asked it says why and links to the history. The versions page shows *Available* or *Content missing* from the owner's answer, and *Recorded* when it cannot answer. The Servers page offers the Explorer of every server and marks an online server that cannot be called. `GET /api/v1/files` and `/search` take `server`.
+- **Where it differs from the plan:** the search is the search of one folder, as on a server's own pages, not a search of all the servers at once with the answers by server; the comparison of folders across servers is not built; the time limits are longer than planned for the listing and the search; the keys are reported, not registered (above).
+- **Not built, as planned:** the actions (step 3), and protection of the rows of the register one by one.
 
 ## Alternatives considered
 
@@ -87,7 +101,7 @@ The decisions above stand. Where the build made a choice that the plan left open
 
 ## 状态
 
-于 2026-11-22 作为设计被接受，并在当天补充了两项决定：实时视图和各种操作都在用户当前登录的那台服务器上进行；第一台服务器可以用一个命令搬进它自己的 schema。**第 1 步已经建成（1.1.0 版），第 2、3 步还没有：** 每一步作为一个版本发布，并带有自己的测试和文档；下面的"第 1 步建成了什么"说明建成了什么，以及与计划有何不同。它建立在 [0017](./0017-site-settings-in-the-database.md)（每台服务器各自的设置）和 [0018](./0018-native-ntfs-index-replaces-everything.md)（回答"磁盘上现在有什么"的索引）之上，并扩展了 [0001](./0001-recovery-point-history-model.md) 和 [0006](./0006-settings-in-env-and-database-and-scheduled-backups.md) 中"一台服务器对应一个数据库"的模型。
+于 2026-11-22 作为设计被接受，并在当天补充了两项决定：实时视图和各种操作都在用户当前登录的那台服务器上进行；第一台服务器可以用一个命令搬进它自己的 schema。**第 1 步已经建成（1.1.0 版），第 2 步已经建成（1.2.0 版），第 3 步还没有：** 每一步作为一个版本发布，并带有自己的测试和文档；下面的"第 1 步建成了什么"和"第 2 步建成了什么"说明建成了什么，以及与计划有何不同。它建立在 [0017](./0017-site-settings-in-the-database.md)（每台服务器各自的设置）和 [0018](./0018-native-ntfs-index-replaces-everything.md)（回答"磁盘上现在有什么"的索引）之上，并扩展了 [0001](./0001-recovery-point-history-model.md) 和 [0006](./0006-settings-in-env-and-database-and-scheduled-backups.md) 中"一台服务器对应一个数据库"的模型。
 
 ## 背景
 
@@ -116,7 +130,7 @@ The decisions above stand. Where the build made a choice that the plan left open
 - **入口。** 每台服务器都能显示所有服务器，因为每台都读取登记表和其他 schema。给人们的是一个地址，即其中一台的别名，其他的仍然可以访问。会话属于创建它的那台服务器；**各服务器不共用会话密钥**，因为有了它，一台被攻破的服务器就能伪造其他每一台的本地管理员。公司单点登录让跳转到另一台服务器只需点一下。
 - **服务器离线时，** 也就是大约两分钟没有报告，它的历史照常浏览，而实时视图、搜索和每个操作都会说"服务器离线"。任何请求等待的时间都不会超过其他调用的限制（2 到 3 秒）。
 
-## 步骤（第 1 步已在 1.1.0 中建成；第 2、3 步为计划）
+## 步骤（第 1 步已在 1.1.0 中建成，第 2 步已在 1.2.0 中建成；第 3 步为计划）
 
 1. **所有服务器的只读视图。** 登记表和心跳、schema 和角色及其文档、只读连接池和契约、`move-schema` 命令、"所有服务器"页面，以及其他服务器的文件夹所对应的时间机器、版本、备份和任务、审计日志，并在文本中显示其他服务器的内容时隐藏它们的真实文件夹。其他服务器的文件夹出现在列表里，它们的历史在本服务器的页面里浏览；它们的实时文件浏览、搜索和各种操作，提示将随后续步骤提供（一条说明，而不是链接）。版本的内容显示为"已记录"（`objects` 表所说的），而不是"已检查"。独立运行的服务器不受影响。
 2. **实时部分，在用户所在服务器的页面里。** 用于实时列表、文件夹大小、版本内容检查和当前文件搜索的、带签名的服务器间 API；在本服务器的页面里对其他服务器的文件夹进行文件浏览、查看大小、搜索和对比；关于流量是否加密的决定。
@@ -136,6 +150,20 @@ The decisions above stand. Where the build made a choice that the plan left open
 - **读取一侧需要九张表**（运维手册里列出了）；有一个测试检查针对它们的授权足够支持页面的每一次读取，并且不多给任何权限。
 - **`move-schema`** 也会修改这台服务器在登记表里的条目。`check-config` 保持离线（更新程序在替换程序之前要运行它），不报告 schema；`move-schema` 的预览会报告。
 - **按计划没有建设的：** 带签名的服务器间 API、实时视图、搜索和跨服务器的对比（第 2 步），操作（第 3 步），以及对登记表各行的逐行保护。
+
+## 第 2 步建成了什么（1.2.0 版）
+
+2026-12-11 与所有者商定：其他服务器文件夹的实时部分按计划向那台服务器请求；通信有签名但**不加密**；各服务器可以共用一个数据库账号。
+
+- **调用。** `POST /api/cluster/v1/live`、`/search` 和 `/present`，使用 JSON 请求体，不带查询字符串，这样签名就覆盖拥有者读取的全部内容（拥有者前面的反向代理可能改写查询字符串，但不会改动前缀之下的路径）。拥有者以 JSON 回答，拒绝时带上错误的消息键（与页面使用的键相同）。
+- **签名**覆盖一段固定的域文本、方法、拥有者看到的路径、请求体的 SHA-256、时间（Unix 秒）、16 个随机字节的一次性编号、调用方、目标服务器和所代表的人（工号；未登录的访客为空）。拥有者会拒绝：与它的时钟相差超过 **5 分钟**的调用；见过的编号（记住两倍窗口的时间，最多 200,000 个编号）；发给其他服务器的调用；来自它自己的调用；没有报告本版本 API 和密钥的调用方。
+- **所代表的人**由拥有者在它自己的用户目录中查找（`Identify`，与单点登录相同）：未知或已停用的账号会被拒绝，绝不当作访客；角色取自用户目录，而不是调用中的内容。本地管理员绝不会被转发（调用方不会代表它调用；页面会说明）。
+- **密钥和地址由每台服务器自己报告**，与它的其他列一起，每 30 秒一次：`api_url`（站点设置 `cluster_url`，或 `http://<server_host><base_path>`）、`public_key` 和 `api`（登记表第 2 版，`migrations/cluster/0002_peer_api.sql`）。原计划由管理员登记密钥，服务器不能修改自己的行。按照所有者的选择，所有服务器共用一个数据库账号，这样任何一台服务器本来就能修改登记表，所以单独登记密钥只会多一个步骤，而不会增加保护；即使各用一个账号，登记表的行也没有逐行保护（见第 1 步）。服务器启动时，如果它的账号有权限，就应用登记表的迁移；否则由 `timevault-server cluster upgrade` 应用，在此之前登记表按第 1 版的列读写。
+- **私钥**是 `.env` 中的 `TIMEVAULT_CLUSTER_KEY`（32 字节的种子，Base64），由 `timevault-server cluster keygen` 生成。没有密钥的服务器既不调用也不响应。
+- **限制。** 拥有者同时最多处理 4 个来自其他服务器的调用；第 5 个最多等待 2 秒，然后被告知拥有者繁忙。调用方等待列表最多 30 秒（它读取拥有者的磁盘，大文件夹需要的时间比计划中的 2 到 3 秒长），搜索 20 秒，内容检查 10 秒。登记表显示离线的服务器根本不会被调用，所以离线的拥有者不会带来等待。
+- **页面。** 文件浏览带有按服务器分组的文件夹选择器，显示其他服务器文件夹的实时列表、文件夹大小、已删除项目和搜索；无法向拥有者请求时，它说明原因并链接到历史。版本页根据拥有者的回答显示*可用*或*内容缺失*，拥有者无法回答时显示*已记录*。服务器页为每台服务器提供文件浏览，并标出在线但无法调用的服务器。`GET /api/v1/files` 和 `/search` 接受 `server`。
+- **与计划的不同：** 搜索是对一个文件夹的搜索，与在服务器自己的页面上一样，而不是一次搜索所有服务器、按服务器列出结果；跨服务器的文件夹比较没有实现；列表和搜索的时间限制比计划的长；密钥由服务器报告，而不是登记（见上）。
+- **按计划尚未建成：** 各种操作（第 3 步），以及对登记表行的逐行保护。
 
 ## 考虑过的备选方案
 

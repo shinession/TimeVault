@@ -29,8 +29,14 @@ commands:
                     This server is the one that TIMEVAULT_DATABASE_URL names: its schema is the first one of the
                     search path of that URL. The register is made when it does not exist yet. Restart the service
                     afterwards: it joins the group when it starts.
-  list              the servers of the register, how they look and when they were last heard of
+  list              the servers of the register, how they look, when they were last heard of, and the address at
+                    which the other servers call them for the live view of their folders
   remove <name>     take a server out of the register (its schema and its data stay as they are)
+  keygen            print a new key for this server: put the line it prints into the .env file of this server and
+                    restart the service. With it the server calls the other servers for the live view, the search
+                    and the content of the versions of their folders, and answers their calls (it needs no database)
+  upgrade           apply the migrations of the register that it does not have yet; the service does it by itself
+                    when it starts, if its account may change the register
 
 These commands work on the database that TIMEVAULT_DATABASE_URL names, with the account of that URL. Making the
 register needs the right to create a schema; where the account has not got it, the database administrator makes the
@@ -63,6 +69,12 @@ func runCluster(args []string) error {
 		fmt.Print(clusterUsage)
 		return nil
 	}
+	if args[0] == "keygen" {
+		if len(args) != 1 {
+			return errors.New("usage: timevault-server cluster keygen")
+		}
+		return clusterKeygen(os.Stdout)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	pool, url, err := openDatabase(ctx)
@@ -80,6 +92,9 @@ func clusterCommand(ctx context.Context, out io.Writer, pool *pgxpool.Pool, url 
 		return err
 	}
 	reg := cluster.NewRegistry(pool, registrySchema)
+	if err := reg.Detect(ctx); err != nil {
+		return err
+	}
 	switch args[0] {
 	case "register":
 		if len(args) != 2 {
@@ -88,6 +103,25 @@ func clusterCommand(ctx context.Context, out io.Writer, pool *pgxpool.Pool, url 
 		return clusterRegister(ctx, out, pool, reg, url, schema, args[1])
 	case "list":
 		return clusterList(ctx, out, reg, schema)
+	case "upgrade":
+		if len(args) != 1 {
+			return errors.New("usage: timevault-server cluster upgrade")
+		}
+		if exists, err := reg.Exists(ctx); err != nil {
+			return err
+		} else if !exists {
+			return errors.New("there is no register of servers in this database")
+		}
+		applied, err := cluster.Upgrade(ctx, url, registrySchema)
+		if err != nil {
+			return fmt.Errorf("the register could not be upgraded: %w", err)
+		}
+		if len(applied) == 0 {
+			fmt.Fprintln(out, "the register is up to date")
+			return nil
+		}
+		fmt.Fprintf(out, "the register was upgraded (%s); the services use it from their next report on\n", strings.Join(applied, ", "))
+		return nil
 	case "remove":
 		if len(args) != 2 {
 			return errors.New("usage: timevault-server cluster remove <name>")
@@ -148,6 +182,19 @@ func clusterRegister(ctx context.Context, out io.Writer, pool *pgxpool.Pool, reg
 	return nil
 }
 
+// clusterKeygen prints a new private key for TIMEVAULT_CLUSTER_KEY. The service reports the public key itself.
+func clusterKeygen(out io.Writer) error {
+	private, public, err := cluster.GenerateKey()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "TIMEVAULT_CLUSTER_KEY=%s\n\n", private)
+	fmt.Fprintln(out, "Put the line above into the .env file of this server and restart the service. It is a secret: keep it in that")
+	fmt.Fprintln(out, "file only. The service reports its public key to the register itself:")
+	fmt.Fprintf(out, "  %s\n", public)
+	return nil
+}
+
 // registeredBy names who registered a server: the account of the operating system that ran the command.
 func registeredBy() string {
 	if name := os.Getenv("USERNAME"); name != "" {
@@ -177,7 +224,7 @@ func clusterList(ctx context.Context, out io.Writer, reg *cluster.Registry, sche
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "NAME\tSCHEMA\tSTATE\tVERSION\tLAST HEARD OF\t")
+	fmt.Fprintln(tw, "NAME\tSCHEMA\tSTATE\tVERSION\tLAST HEARD OF\tCALLED AT\t")
 	// The state is what the register says about every server, this one included: this command is not the service, and a
 	// service that is not running is not online.
 	for _, e := range cluster.Entries(servers, "") {
@@ -193,7 +240,11 @@ func clusterList(ctx context.Context, out io.Writer, reg *cluster.Registry, sche
 		if version == "" {
 			version = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t\n", name, e.Schema, e.State, version, heard)
+		called := "-"
+		if e.API == cluster.PeerAPI && e.APIURL != "" && e.PublicKey != "" {
+			called = e.APIURL
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t\n", name, e.Schema, e.State, version, heard, called)
 	}
 	return tw.Flush()
 }

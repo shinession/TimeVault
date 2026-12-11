@@ -76,6 +76,7 @@ var siteSettings = []SiteSetting{
 	{Key: "restore_display_root", Group: GroupAddress, Kind: SiteText},
 	{Key: "avatar_url", Group: GroupAddress, Kind: SiteText},
 	{Key: "base_path", Group: GroupAddress, Kind: SiteText},
+	{Key: "cluster_url", Group: GroupAddress, Kind: SiteText},
 	{Key: "trusted_proxies", Group: GroupAddress, Kind: SiteText},
 
 	{Key: "session_ttl", Group: GroupSignIn, Kind: SiteText, Default: "8h"},

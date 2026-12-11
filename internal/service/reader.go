@@ -50,6 +50,15 @@ func NewReader(pool *pgxpool.Pool, roots func() Roots) *Reader {
 // server) or only from the catalog (the reader of another server).
 func (r *Reader) ContentChecked() bool { return r.present != nil }
 
+// HasContent says whether the repository of this server holds the content with a hash. checked is false for the reader of
+// another server, which has no repository to ask.
+func (r *Reader) HasContent(sha []byte) (present, checked bool) {
+	if r.present == nil {
+		return false, false
+	}
+	return r.present(sha), true
+}
+
 // AuditEvents lists audit events newest first.
 func (r *Reader) AuditEvents(ctx context.Context, f audit.Filter) ([]audit.Event, error) {
 	return r.audit.List(ctx, f)

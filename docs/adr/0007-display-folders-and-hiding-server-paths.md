@@ -16,7 +16,7 @@ Accepted for 0.1.3 (2026-11-16). Builds on [0005](./0005-redis-user-directory-an
 
 **Display folders**
 
-- A monitored folder has an optional **display folder** (`sources.display_path`, migration `0003`): the network path `\\host\share[\folder…]` that people open it with. `pathutil.ParseUNC` checks it: at most 520 characters, a plain host name, a share that does not end with `$` (hidden and administrative shares are not for users), folder names that are valid on Windows. It is stored with backslashes and without a trailing separator. It can be changed at any time, because nothing in the history refers to it.
+- A monitored folder has an optional **display folder** (`sources.display_path`, migration `0003`): the network path `\\host\share[\folder…]` that people open it with. `pathutil.ParseUNC` checks it: at most 520 characters, a plain host name, a share that does not end with `$` (hidden and administrative shares are not for users; **amended in 1.2.0:** a hidden share such as `\\server\Programs$` is allowed, because people reach many folders by one and the copied address must open them, while `IPC$` and a share that is only `$` are still refused), folder names that are valid on Windows. It is stored with backslashes and without a trailing separator. It can be changed at any time, because nothing in the history refers to it.
 - **`TIMEVAULT_SERVER_HOST`** is the name of this server as people type it. When it is set, the display folder is **required**, and its host must equal the setting without regard to case (`\\SGMESLT595.co.murata.local\…` is stored with the host spelled as in the setting). The short name of a server that has a domain name is another name and is refused. The edit form and `PATCH` send the current value too, so the same rules hold for every update. When the setting is not set, the display folder is optional and only its syntax is checked; this keeps older setups and the tests working.
 - **`TIMEVAULT_RESTORE_DISPLAY_ROOT`** is the restore folder as people reach it. It is checked at start-up: a network path on `TIMEVAULT_SERVER_HOST`, and ignored when there is no restore folder.
 
@@ -67,7 +67,7 @@ Accepted for 0.1.3 (2026-11-16). Builds on [0005](./0005-redis-user-directory-an
 
 **显示文件夹**
 
-- 监控文件夹有一个可选的**显示文件夹**（`sources.display_path`，迁移 `0003`）：人们打开它时使用的网络路径 `\\host\share[\folder…]`。`pathutil.ParseUNC` 负责检查：最多 520 个字符，普通的主机名，共享名不能以 `$` 结尾（隐藏共享和管理共享不是给用户用的），各级文件夹名在 Windows 上有效。保存时使用反斜杠，且不带结尾的分隔符。它可以随时更改，因为历史记录中没有任何内容引用它。
+- 监控文件夹有一个可选的**显示文件夹**（`sources.display_path`，迁移 `0003`）：人们打开它时使用的网络路径 `\\host\share[\folder…]`。`pathutil.ParseUNC` 负责检查：最多 520 个字符，普通的主机名，共享名不能以 `$` 结尾（隐藏共享和管理共享不是给用户用的；**1.2.0 修订：** 允许 `\\server\Programs$` 这样的隐藏共享，因为人们通过它访问许多文件夹，复制的地址必须能打开它们；`IPC$` 和只有 `$` 的共享仍然被拒绝），各级文件夹名在 Windows 上有效。保存时使用反斜杠，且不带结尾的分隔符。它可以随时更改，因为历史记录中没有任何内容引用它。
 - **`TIMEVAULT_SERVER_HOST`** 是人们输入的本服务器名称。设置后，显示文件夹是**必填**的，并且它的主机必须与该设置相同（不区分大小写；`\\SGMESLT595.co.murata.local\…` 保存时主机使用设置中的写法）。有域名的服务器的短名称被视为另一个名称，会被拒绝。编辑表单和 `PATCH` 也会发送当前值，所以每次更新都遵守同样的规则。没有设置时，显示文件夹是可选的，只检查语法；这样旧的部署和测试仍然可以工作。
 - **`TIMEVAULT_RESTORE_DISPLAY_ROOT`** 是人们访问恢复文件夹的路径。它在启动时检查：必须是 `TIMEVAULT_SERVER_HOST` 上的网络路径；没有恢复文件夹时会被忽略。
 

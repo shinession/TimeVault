@@ -94,6 +94,8 @@ type Server struct {
 	mux      *http.ServeMux
 	sso      ssoFlows
 	csp      string
+	// peerSlots bounds the calls of other servers that this one serves at the same time (see peer.go).
+	peerSlots chan struct{}
 }
 
 // New builds the server. webFS must contain the "templates" and "assets" folders.
@@ -110,7 +112,7 @@ func New(svc *service.Service, am *auth.Manager, webFS fs.FS, opts Options, log 
 	}
 	opts.BasePath = base
 	opts.Deployment.BasePath = base
-	s := &Server{svc: svc, auth: am, opts: opts, base: base, log: log}
+	s := &Server{svc: svc, auth: am, opts: opts, base: base, log: log, peerSlots: make(chan struct{}, peerConcurrency)}
 	source, external := pictureSource(opts.AvatarURL)
 	if external && source == "" {
 		log.Warn("the host of the pictures cannot be named in the content security policy, so the browser shows them only when the site is opened by the same address; use a host name of letters, digits and hyphens in TIMEVAULT_AVATAR_URL, or a name with a domain of at least two labels around it",
@@ -190,8 +192,8 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /{$}", s.openChecked(s.handleHome))
 	m.HandleFunc("/", s.handleNotFound)
 	m.HandleFunc("GET /servers", s.openChecked(s.handleServers))
-	// The live view reads the disk of this server, so it is only for this server's folders in this version.
-	m.HandleFunc("GET /explorer", s.openChecked(s.thisServerOnly(s.handleExplorer)))
+	// The live view of another server's folder is asked of that server (peer.go).
+	m.HandleFunc("GET /explorer", s.openChecked(s.handleExplorer))
 	m.HandleFunc("GET /history", s.openChecked(s.handleHistory))
 	m.HandleFunc("GET /versions", s.openChecked(s.handleVersions))
 	m.HandleFunc("GET /backups", s.openChecked(s.handleBackups))
@@ -218,6 +220,8 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /settings/sources/{id}", s.need(auth.PermAccount, s.thisServerOnly(s.handleUpdateSource)))
 
 	s.apiRoutes()
+	// The server-to-server API: the other servers of the group call it, signed with their key; no session, no CSRF token.
+	m.HandleFunc("POST "+cluster.PeerPath+"{op}", s.handlePeer)
 }
 
 // --- Middleware ----------------------------------------------------------------
@@ -607,6 +611,20 @@ func classify(err error) (int, string) {
 		return http.StatusServiceUnavailable, "errors.server_unreachable"
 	case errors.Is(err, errOtherServer):
 		return http.StatusNotImplemented, "errors.other_server"
+	case errors.Is(err, errLocalAdminElsewhere):
+		return http.StatusForbidden, "errors.peer_local_admin"
+	case errors.Is(err, errPeerRefused):
+		return http.StatusServiceUnavailable, "errors.peer_refused"
+	case errors.Is(err, cluster.ErrPeerOffline):
+		return http.StatusServiceUnavailable, "errors.peer_offline"
+	case errors.Is(err, cluster.ErrPeerNotCallable):
+		return http.StatusServiceUnavailable, "errors.peer_not_callable"
+	case errors.Is(err, cluster.ErrNoKey):
+		return http.StatusServiceUnavailable, "errors.peer_no_key"
+	case errors.Is(err, cluster.ErrPeerBusy):
+		return http.StatusServiceUnavailable, "errors.peer_busy"
+	case errors.Is(err, cluster.ErrPeerUnreachable):
+		return http.StatusServiceUnavailable, "errors.peer_unreachable"
 	}
 	var notReadable *cluster.NotReadableError
 	if errors.As(err, &notReadable) {

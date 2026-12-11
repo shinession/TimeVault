@@ -2,7 +2,7 @@
 
 ## Overview
 
-How to set up, configure, run, operate and troubleshoot TimeVault (version 1.1.0). It describes what exists today; the service is a single Go program, `timevault-server`, that needs PostgreSQL and a repository folder, and, for company sign-in, the Redis user directory of another application (the same Redis takes the service's web log, see [Web log](#web-log)). For search, folder sizes and skipping unchanged folders the service reads the NTFS volumes of the monitored folders itself, which needs administrator rights (see [Search index](#search-index)); there is nothing else to install. The `.env` file holds only what the service needs before it can reach its database, and its secrets; every other setting is a **Site setting**, kept in the database and edited by the local administrator on the **Site settings** page (see [Where settings live](#where-settings-live)). There is no installer and no Windows service wrapper yet.
+How to set up, configure, run, operate and troubleshoot TimeVault (version 1.2.0). It describes what exists today; the service is a single Go program, `timevault-server`, that needs PostgreSQL and a repository folder, and, for company sign-in, the Redis user directory of another application (the same Redis takes the service's web log, see [Web log](#web-log)). For search, folder sizes and skipping unchanged folders the service reads the NTFS volumes of the monitored folders itself, which needs administrator rights (see [Search index](#search-index)); there is nothing else to install. The `.env` file holds only what the service needs before it can reach its database, and its secrets; every other setting is a **Site setting**, kept in the database and edited by the local administrator on the **Site settings** page (see [Where settings live](#where-settings-live)). There is no installer and no Windows service wrapper yet.
 
 ## Prerequisites
 
@@ -101,6 +101,7 @@ Everything that the service does not need before it can reach its database is a 
 | Address and display | `restore_display_root` | empty | The restore folder as people reach it over the network, `\\server\share\folder` (either slash). It must be a network path, on `server_host` when that is set; ignored when there is no restore folder. Without it, ordinary accounts are told only that the restore folder is on the server. |
 | Address and display | `avatar_url` | `http://<server_host>/api/static/hr/{id}.webp` | Where the browser reads the picture of an account from, with `{id}` once where the employee ID goes: an `http(s)` address (no user name or password), or a path starting with `/` on the host the site is opened from. Not set: the pictures of the other company applications on the server named in `server_host`, and no pictures while that is not set. `off` or `none` turns the pictures off. See [Pictures of the accounts](#pictures-of-the-accounts). |
 | Address and display | `base_path` | empty | The path prefix the site is served under behind a reverse proxy, such as `/tv` for `http://host/tv/`. Empty means the site is at the root of its address. `tv`, `/tv` and `/tv/` all mean `/tv`; letters, digits and `- _ . ~` only, and it must not start with a path of the application itself (`api`, `static`, `login`, `explorer`, `history`, `versions`, `backups`, `jobs`, `restore`, `audit`, `status`, `settings`, `lang`, `logout`, `auth`, `healthz`, `help`). Every address the pages, the redirects and the cookies give out carries it; a request with or without it is accepted. See [Behind a reverse proxy under a path](#behind-a-reverse-proxy-under-a-path). |
+| Address and display | `cluster_url` | `http://<server_host><base_path>` | The address at which the other servers of a group call this one for the live view, the search and the content of the versions of its folders: the address of its pages, such as `http://10.0.0.5/tv` (an IP address when the other servers have no DNS). Empty and no `server_host`: the other servers show only the history of its folders. See [The live view of other servers' folders](#the-live-view-of-other-servers-folders). |
 | Address and display | `trusted_proxies` | empty | Reverse proxies, as addresses or CIDR ranges separated by commas (`127.0.0.1,::1,10.0.0.0/24`), whose `X-Forwarded-For` header is believed. The client address then comes from that header; it is used by the single sign-on check, the **From** column of the audit log, the sign-in throttle, the `ip=` of the console log and the address in the web log. The proxy must set that header itself; see [Behind a reverse proxy under a path](#behind-a-reverse-proxy-under-a-path), and [Two proxies in a row](#two-proxies-in-a-row) when another proxy sits in front of it. |
 | Sign-in | `session_ttl` | `8h` | Session lifetime, from `5m` to `720h`. |
 | Sign-in | `cookie_secure` | `false` | Adds `Secure` to cookies. Set it to `true` behind HTTPS. |
@@ -144,6 +145,7 @@ The `.env` file holds only the settings below; each is an environment variable o
 | `TIMEVAULT_ADMIN_USER` | `admin` | Name of the optional local administrator, the only account that may open the Site settings page. |
 | `TIMEVAULT_ADMIN_PASSWORD_HASH` | none (optional) | Output of `timevault-server hash-password`. Creates a local administrator who can sign in even when Redis is down; the name is never looked up in Redis. Without it the service needs `TIMEVAULT_REDIS_URL` (unless sign-in is disabled), and the Site settings can only be changed with `timevault-server settings`. Secret. |
 | `TIMEVAULT_SESSION_KEY` | random per start | Base64 text that decodes to at least 32 bytes. Set it so sessions and restore confirmations survive a restart. Secret. |
+| `TIMEVAULT_CLUSTER_KEY` | empty | The private key with which this server calls the other servers of its group and answers their calls: the 32-byte seed of an Ed25519 key in base64, as `timevault-server cluster keygen` prints it. Empty: the server neither calls nor answers, and the folders of other servers show only their history. Secret. |
 
 Variables used only by the helper scripts and tests, kept in the same `.env` (the service ignores them): `TIMEVAULT_GO_ROOT`, `TIMEVAULT_PG_BIN` and `TIMEVAULT_TEST_DATABASE_URL` (see [Tests](#tests)). [configs/timevault.example.env](../configs/timevault.example.env) is a template with placeholders.
 
@@ -484,7 +486,7 @@ Several servers that run TimeVault can share one PostgreSQL database and one Red
 
 **What a group does.** Each server keeps its repository and its backups on its own disk and goes on running its own backups, restores, Site settings and permissions; no file content ever goes from one server to another. In its own pages a server also shows, for the folders of the other servers that the visitor may browse: the **Time Machine** (the folder selector lists the folders of every server, grouped by server), the **versions** of a file, the **Backups** page and the job pages (tabs switch between the servers), the **Audit** log (tabs too) and the **Servers** page. The history is read from the schema of the other server in the database, so it is there while that server is offline.
 
-**What a group does not do yet.** The live view (Explorer), the search of current files, back up now, verify, cancel, restore and the settings of a folder are done on the server that owns the folder. Asked for another server's folder they answer `501` (`other_server`); the pages say so with a note, never with a link, and the history pages of another server offer no restore button. A restore always runs on the owner, into its own restore folder: there is no restore to another server.
+**What a group does not do yet.** Back up now, verify, cancel, restore and the settings of a folder are done on the server that owns the folder (since 1.2.0 the live view, the search and the content of the versions are asked of the owner: see [The live view of other servers' folders](#the-live-view-of-other-servers-folders)). Asked for another server's folder the actions answer `501` (`other_server`), and the history pages of another server offer no restore button. A restore always runs on the owner, into its own restore folder: there is no restore to another server.
 
 **Who sees what.** The grants of a folder are the ones stored in the schema of its server, and the visitor is the account that they are in the user directory: a folder that may not be browsed is not there ("not found"). An `admin` account of the user directory has full reach on the folders of the other servers and sees their real folders; everybody else sees the display folders in every text. The local administrator of a server is not known on another server: it may read the history of every folder there (browse), sees no real folder of it, and does nothing else.
 
@@ -511,7 +513,7 @@ GRANT SELECT ON tv_beta.sources, tv_beta.source_access, tv_beta.recovery_points,
 -- after the first "timevault-server cluster register" (run by tv_alpha, who then owns the register): the others report in it
 GRANT USAGE ON SCHEMA timevault_cluster TO tv_beta;
 GRANT SELECT ON timevault_cluster.servers TO tv_beta;
-GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, restore_display_root, last_seen)
+GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, restore_display_root, last_seen, api_url, public_key, api)
       ON timevault_cluster.servers TO tv_beta;
 ```
 
@@ -531,11 +533,33 @@ The first server can stay in `public`: the register holds the name of its schema
 
 **Load.** A page that lists the folders of other servers reads the schema of each server (several queries for each folder) through a read-only pool of at most 3 connections per server, with a statement timeout of 15 seconds; a server that does not answer is left out of the folder selector and named in a note. The pool of each server has at least 16 connections, and `max_connections` of the database has to allow all of them and the 3 for each other server.
 
+### The live view of other servers' folders
+
+Since 1.2.0 the Explorer, the search and the content of the versions of another server's folders work in the pages of every server of the group: the server the person is on calls the server that owns the folder (`POST <its address>/api/cluster/v1/live`, `/search`, `/present`), signed with its key, for that person; the owner checks the signature, looks the person up in its own user directory and applies its own permissions. The actions (back up now, verify, cancel, restore, the settings of a folder) are still made on the server that owns the folder. See [ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md#what-step-2-built-version-120).
+
+**Setting it up, on every server of the group:**
+
+1. `timevault-server cluster keygen` prints a line `TIMEVAULT_CLUSTER_KEY=...`: put it into the `.env` file of that server. It is a secret; every server has its own.
+2. Set the address at which the other servers reach the pages of this one: `timevault-server settings set cluster_url http://10.0.0.5/tv` (the address of the pages behind the reverse proxy; an IP address when the servers have no DNS). Without it the address is `http://<server_host><base_path>`.
+3. Restart the service. Its log says `the other servers call this one for the live view of its folders`, and `timevault-server cluster list` shows the address under **CALLED AT**.
+
+**What it needs:**
+
+- **The reverse proxy** passes `POST <base_path>/api/cluster/v1/*` to the service like the pages: a `location` for the whole prefix (`location ^~ /tv/`) does. The calls do not need a session, a cookie or a CSRF token; the signature is checked instead.
+- **The network**: each server reaches the address of the other's pages. The calls go directly, never through the proxy of the environment (`HTTP_PROXY`).
+- **The clocks** agree within 5 minutes (NTP).
+- **The same user directory** (Redis) on every server, because the owner looks the person up itself.
+- **The register of version 2** (`api_url`, `public_key`, `api`): a server applies it when it starts if its account may change the register; otherwise run `timevault-server cluster upgrade` with the account that owns it (with one account for each server, its `GRANT UPDATE` above names the three columns too).
+
+**How it looks.** A folder of another server shows the chip *Server …*. When its owner cannot be asked, the Explorer says why and links to the Time Machine: *offline* (no report for 2 minutes; it is not called at all), *cannot be asked* (it runs an earlier version, or has no key or no address: the Servers page marks it *History only*), *did not answer*, *busy* (it serves 4 calls of other servers at once), *did not accept the call* (see below), or the visitor is the local administrator of this server, who is never forwarded. The versions page shows *Recorded* instead of *Available* or *Content missing* when the owner cannot answer.
+
 **Troubleshooting a group.**
 
 - **`/servers` is "not found".** This server is not in the register, or the register could not be read: run `timevault-server cluster list` and look at the log at the start (`this server is in a group of servers that share the database`, or a warning that the register cannot be read). Register it and restart.
 - **A server stays `waiting`.** It has not reported: start it, and look for `this server could not report to the register of the servers` in its log (its account needs the `GRANT UPDATE (...)` above, and the register's schema name has to be the same on every server).
 - **`503` or "The history of that server cannot be read right now".** The account of this server may not read that schema (the grants above), or the server reports a read contract that this program does not know (`Version not compatible` on the Servers page).
+- **The Explorer says that the server of a folder "did not accept the call of this server".** The owner refused the signature: its log has `a call of another server was refused` with the reason. Usual causes: the clocks differ by more than 5 minutes; this server's key changed and the register still holds the old public key (it is reported every 30 seconds, and the owner reads the keys again within 15 seconds); this server reports no API (an earlier version, or no key or no address).
+- **The Explorer says that the server of a folder "did not answer".** This server could not reach `cluster_url` of the owner: the address, the reverse proxy, the network or a firewall between the servers. `timevault-server cluster list` shows the address; open `<that address>/healthz` from this server.
 - **Pages of this server show a note that a server's folders could not be listed.** That server's schema did not answer in 15 seconds or the read failed; the log has the reason.
 
 ## Operating
@@ -566,7 +590,7 @@ The first server can stay in `public`: the register holds the name of its schema
 | The service stops with a schema message | Run `timevault-server migrate`, or set `TIMEVAULT_AUTO_MIGRATE=true`. |
 | The service stops with "no way to sign in" | Set `TIMEVAULT_REDIS_URL` (company accounts) and/or `TIMEVAULT_ADMIN_PASSWORD_HASH` (a local administrator; create the value with `timevault-server hash-password`). |
 | The service stops with an error about `.env` | The message names the file and the line number, never the line. `TIMEVAULT_ENV_FILE` must name an existing file. |
-| The Site settings page refuses `server_host` or `restore_display_root` (or the service stops with an error about them) | The message names the setting and what is wrong, never the value. The host name may only hold letters, digits, `-`, `_` and `.`; the display root must look like `\\server\share\folder`, with a share that does not end in `$`, and must be on `server_host`. |
+| The Site settings page refuses `server_host` or `restore_display_root` (or the service stops with an error about them) | The message names the setting and what is wrong, never the value. The host name may only hold letters, digits, `-`, `_` and `.`; the display root must look like `\\server\share\folder`, with a share that is not `IPC$` (a hidden share such as `Programs$` is allowed since 1.2.0), and must be on `server_host`. |
 | Adding or editing a monitored folder is refused with "Enter the display folder" or "Folders on other servers cannot be monitored here" | `server_host` is set, so the display folder is required and its host must be that server (the message names both). Folders that were added before the setting existed have no display folder; give each one on the Settings page. |
 | The service stops with "another TimeVault service is already running against this database" | A second `timevault-server` uses the same database (schema). Stop the other one first; its lock is released when its process ends. |
 | The service stops with "not a TimeVault repository" | `TIMEVAULT_REPOSITORY_PATH` points at a non-empty folder without `timevault-repository.json`. Use an empty folder. |
@@ -625,7 +649,7 @@ The first server can stay in `public`: the register holds the name of its schema
 
 ## 概述
 
-介绍如何安装、配置、运行、运维和排查 TimeVault（1.1.0 版）。它描述的是目前实际存在的内容：服务是一个 Go 程序 `timevault-server`，需要 PostgreSQL 和一个仓库文件夹；公司账号登录还需要另一个应用的 Redis 用户目录（同一个 Redis 也接收服务的 Web 日志，见 [Web 日志](#web-日志)）。为了搜索、文件夹大小和跳过未变化的文件夹，服务会自己读取监控文件夹所在的 NTFS 卷，这需要管理员权限（见[搜索索引](#搜索索引)）；除此之外没有别的东西要安装。`.env` 文件只放服务在能连上数据库之前就需要的设置，以及机密；其余所有设置都是**站点设置**，保存在数据库中，由本地管理员在**站点设置**页编辑（见[设置放在哪里](#设置放在哪里)）。目前没有安装程序，也没有 Windows 服务封装。
+介绍如何安装、配置、运行、运维和排查 TimeVault（1.2.0 版）。它描述的是目前实际存在的内容：服务是一个 Go 程序 `timevault-server`，需要 PostgreSQL 和一个仓库文件夹；公司账号登录还需要另一个应用的 Redis 用户目录（同一个 Redis 也接收服务的 Web 日志，见 [Web 日志](#web-日志)）。为了搜索、文件夹大小和跳过未变化的文件夹，服务会自己读取监控文件夹所在的 NTFS 卷，这需要管理员权限（见[搜索索引](#搜索索引)）；除此之外没有别的东西要安装。`.env` 文件只放服务在能连上数据库之前就需要的设置，以及机密；其余所有设置都是**站点设置**，保存在数据库中，由本地管理员在**站点设置**页编辑（见[设置放在哪里](#设置放在哪里)）。目前没有安装程序，也没有 Windows 服务封装。
 
 ## 前置条件
 
@@ -724,6 +748,7 @@ go build -trimpath -ldflags "-s -w" -o timevault-server.exe ./cmd/timevault-serv
 | 地址与显示 | `restore_display_root` | 空 | 人们通过网络访问恢复文件夹的路径，`\\server\share\folder`（两种斜杠都可以）。必须是网络路径，设置了 `server_host` 时还必须位于该主机上；没有恢复文件夹时会被忽略。没有它时，普通账号只会被告知恢复文件夹在服务器上。 |
 | 地址与显示 | `avatar_url` | `http://<server_host>/api/static/hr/{id}.webp` | 浏览器读取账号头像的地址，其中 `{id}` 恰好出现一次，用来放工号：可以是 `http(s)` 地址（不能包含用户名或密码），也可以是以 `/` 开头的路径，表示站点被打开时所用的那个主机上的路径。未设置时：使用 `server_host` 所指服务器上其他公司应用的头像；该设置也没有设置时，没有头像。`off` 或 `none` 表示关闭头像。见[账号头像](#账号头像)。 |
 | 地址与显示 | `base_path` | 空 | 站点放在反向代理之后时所处的路径前缀，例如 `http://host/tv/` 对应 `/tv`。为空表示站点位于其地址的根路径。`tv`、`/tv` 和 `/tv/` 都表示 `/tv`；只能包含字母、数字和 `- _ . ~`，并且不能以应用自己的路径开头（`api`、`static`、`login`、`explorer`、`history`、`versions`、`backups`、`jobs`、`restore`、`audit`、`status`、`settings`、`lang`、`logout`、`auth`、`healthz`、`help`）。页面、重定向和 Cookie 给出的每个地址都带有它；带或不带它的请求都会被接受。见[放在带路径前缀的反向代理之后](#放在带路径前缀的反向代理之后)。 |
+| 地址与显示 | `cluster_url` | `http://<server_host><base_path>` | 组内其他服务器调用本服务器所用的地址，用于其文件夹的实时视图、搜索和版本内容：即本服务器页面的地址，例如 `http://10.0.0.5/tv`（其他服务器没有 DNS 时用 IP 地址）。留空且没有 `server_host` 时：其他服务器只显示本服务器文件夹的历史。见[其他服务器文件夹的实时视图](#其他服务器文件夹的实时视图)。 |
 | 地址与显示 | `trusted_proxies` | 空 | 反向代理，写成用逗号分隔的地址或 CIDR 范围（`127.0.0.1,::1,10.0.0.0/24`），它们的 `X-Forwarded-For` 头会被信任。此后客户端地址取自该头；它用于单点登录检查、审计日志的**来源**列、登录限流、控制台日志的 `ip=` 和 Web 日志中的地址。代理必须自己设置这个头；见[放在带路径前缀的反向代理之后](#放在带路径前缀的反向代理之后)；它前面还有另一层代理时，见[两层代理](#两层代理)。 |
 | 登录 | `session_ttl` | `8h` | 会话有效期，范围 `5m` 到 `720h`。 |
 | 登录 | `cookie_secure` | `false` | 给 Cookie 加上 `Secure`。在 HTTPS 之后请设为 `true`。 |
@@ -767,6 +792,7 @@ go build -trimpath -ldflags "-s -w" -o timevault-server.exe ./cmd/timevault-serv
 | `TIMEVAULT_ADMIN_USER` | `admin` | 可选的本地管理员的名称，也是唯一可以打开站点设置页的账号。 |
 | `TIMEVAULT_ADMIN_PASSWORD_HASH` | 无（可选） | `timevault-server hash-password` 的输出。创建一个即使 Redis 不可用也能登录的本地管理员；它的名字永远不会到 Redis 中查找。没有它时，服务需要 `TIMEVAULT_REDIS_URL`（除非关闭了登录），并且站点设置只能用 `timevault-server settings` 修改。机密。 |
 | `TIMEVAULT_SESSION_KEY` | 每次启动随机生成 | 解码后至少 32 字节的 Base64 文本。设置它可使会话和恢复确认在重启后仍然有效。机密。 |
+| `TIMEVAULT_CLUSTER_KEY` | 空 | 本服务器调用组内其他服务器、并响应它们的调用所用的私钥：Ed25519 密钥的 32 字节种子，Base64 格式，即 `timevault-server cluster keygen` 打印的内容。留空：服务器既不调用也不响应，其他服务器的文件夹只显示历史。机密。 |
 
 仅供辅助脚本和测试使用、同样放在这个 `.env` 里的变量（服务会忽略它们）：`TIMEVAULT_GO_ROOT`、`TIMEVAULT_PG_BIN` 和 `TIMEVAULT_TEST_DATABASE_URL`（见[测试](#测试)）。[configs/timevault.example.env](../configs/timevault.example.env) 是带占位符的模板。
 
@@ -1107,7 +1133,7 @@ print(pickle.loads(zlib.decompress(element)))   # element: the bytes of one list
 
 **组能做什么。** 每台服务器把它的仓库和备份保存在它自己的磁盘上，继续运行它自己的备份、恢复、站点设置和权限；文件内容绝不会从一台服务器传到另一台。一台服务器在它自己的页面里，还会为访问者有权浏览的其他服务器的文件夹显示：**时间机器**（文件夹选择器按服务器分组，列出每台服务器的文件夹）、文件的**版本**、**备份**页和任务页（用标签在各服务器之间切换）、**审计**日志（同样有标签）以及**服务器**页。历史是在数据库里从那台服务器的 schema 读取的，所以它离线时也看得到。
 
-**组暂时还不能做什么。** 实时视图（文件浏览）、当前文件的搜索、立即备份、校验、取消、恢复和文件夹设置，都在拥有该文件夹的服务器上进行。对另一台服务器的文件夹提出这些请求，会得到 `501`（`other_server`）；页面用一条说明（绝不用链接）告知这一点，其他服务器的历史页不提供恢复按钮。恢复总是在拥有者上运行，写入它自己的恢复文件夹：不支持恢复到另一台服务器。
+**组暂时还不能做什么。** 立即备份、校验、取消、恢复和文件夹设置，都在拥有该文件夹的服务器上进行（自 1.2.0 起，实时视图、搜索和版本内容会向拥有者请求：见[其他服务器文件夹的实时视图](#其他服务器文件夹的实时视图)）。对另一台服务器的文件夹提出这些操作请求，会得到 `501`（`other_server`），其他服务器的历史页不提供恢复按钮。恢复总是在拥有者上运行，写入它自己的恢复文件夹：不支持恢复到另一台服务器。
 
 **谁能看到什么。** 文件夹的授权是保存在它所在服务器的 schema 中的那一份，访问者就是他们在用户目录中的账号：不能浏览的文件夹不在那里（"未找到"）。用户目录中的 `admin` 账号对其他服务器的文件夹拥有完全的权限，并能看到它们的真实文件夹；其他人在所有文本里看到的都是显示文件夹。一台服务器的本地管理员在另一台服务器上是不被认识的：它可以读取那里每个文件夹的历史（浏览），看不到那里的任何真实文件夹，也不能做别的事。
 
@@ -1134,7 +1160,7 @@ GRANT SELECT ON tv_beta.sources, tv_beta.source_access, tv_beta.recovery_points,
 -- 第一次 "timevault-server cluster register" 之后（由 tv_alpha 运行，登记表因此属于它）：其他服务器在登记表里报告
 GRANT USAGE ON SCHEMA timevault_cluster TO tv_beta;
 GRANT SELECT ON timevault_cluster.servers TO tv_beta;
-GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, restore_display_root, last_seen)
+GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, restore_display_root, last_seen, api_url, public_key, api)
       ON timevault_cluster.servers TO tv_beta;
 ```
 
@@ -1154,11 +1180,33 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 
 **负载。** 列出其他服务器文件夹的页面，会通过每台服务器最多 3 个连接的只读连接池读取每台服务器的 schema（每个文件夹几次查询），语句超时为 15 秒；没有应答的服务器会从文件夹选择器中去掉，并在一条说明里点名。每台服务器自己的连接池至少有 16 个连接，数据库的 `max_connections` 要容得下所有这些连接，再加上每台其他服务器的 3 个。
 
+### 其他服务器文件夹的实时视图
+
+自 1.2.0 起，其他服务器文件夹的文件浏览、搜索和版本内容，可以在组内每台服务器的页面中使用：用户所在的服务器用自己的密钥签名，代表这个人调用拥有该文件夹的服务器（`POST <它的地址>/api/cluster/v1/live`、`/search`、`/present`）；拥有者检查签名，在它自己的用户目录中查找这个人，并按它自己的权限处理。各种操作（立即备份、校验、取消、恢复、文件夹设置）仍然要在拥有该文件夹的服务器上进行。见 [ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md#第-2-步建成了什么120-版)。
+
+**设置方法，在组内每台服务器上：**
+
+1. `timevault-server cluster keygen` 打印一行 `TIMEVAULT_CLUSTER_KEY=...`：把它放进这台服务器的 `.env` 文件。它是机密；每台服务器各有自己的密钥。
+2. 设置其他服务器访问本服务器页面所用的地址：`timevault-server settings set cluster_url http://10.0.0.5/tv`（反向代理之后的页面地址；服务器之间没有 DNS 时用 IP 地址）。不设置时，地址为 `http://<server_host><base_path>`。
+3. 重启服务。它的日志会显示 `the other servers call this one for the live view of its folders`，`timevault-server cluster list` 会在 **CALLED AT** 下显示这个地址。
+
+**需要的条件：**
+
+- **反向代理**像转发页面一样，把 `POST <base_path>/api/cluster/v1/*` 转给服务：为整个前缀配置的 `location`（`location ^~ /tv/`）就可以。这些调用不需要会话、cookie 或 CSRF 令牌，而是检查签名。
+- **网络**：每台服务器都能访问其他服务器页面的地址。调用直接发出，绝不经过环境中的代理（`HTTP_PROXY`）。
+- **时钟**相差在 5 分钟以内（NTP）。
+- 每台服务器使用**同一个用户目录**（Redis），因为拥有者自己查找所代表的人。
+- **登记表第 2 版**（`api_url`、`public_key`、`api`）：服务器启动时，如果它的账号可以修改登记表，就会应用这一版；否则用拥有登记表的账号运行 `timevault-server cluster upgrade`（每台服务器各用一个账号时，上面的 `GRANT UPDATE` 也要列出这三列）。
+
+**页面上的样子。** 其他服务器的文件夹带有*服务器 …* 标签。无法向拥有者请求时，文件浏览会说明原因并链接到时间机器：*离线*（2 分钟没有报告；根本不会调用它）、*无法请求*（它运行旧版本，或者没有密钥或地址：服务器页把它标为*仅历史*）、*没有响应*、*繁忙*（它同时处理 4 个来自其他服务器的调用）、*没有接受调用*（见下文），或者访客是本服务器的本地管理员（绝不会被转发）。拥有者无法回答时，版本页显示*已记录*，而不是*可用*或*内容缺失*。
+
 **组的故障排查。**
 
 - **`/servers` 是"未找到"。** 这台服务器不在登记表里，或者读不了登记表：运行 `timevault-server cluster list`，并查看启动时的日志（`this server is in a group of servers that share the database`，或读不了登记表的警告）。登记它，然后重启。
 - **一台服务器一直是 `waiting`。** 它没有报告：启动它，并在它的日志里找 `this server could not report to the register of the servers`（它的账号需要上面的 `GRANT UPDATE (...)`，而且登记表的 schema 名在每台服务器上必须相同）。
 - **`503` 或"目前无法读取那台服务器的历史"。** 这台服务器的账号不能读取那个 schema（上面的授权），或者那台服务器报告了这个程序不认识的读取契约（服务器页上显示"版本不兼容"）。
+- **文件浏览显示某个文件夹所在的服务器"没有接受本服务器的调用"。** 拥有者拒绝了签名：它的日志里有 `a call of another server was refused` 及原因。常见原因：时钟相差超过 5 分钟；本服务器的密钥换了，而登记表里还是旧的公钥（每 30 秒报告一次，拥有者会在 15 秒内重新读取密钥）；本服务器没有报告 API（旧版本，或者没有密钥或地址）。
+- **文件浏览显示某个文件夹所在的服务器"没有响应"。** 本服务器访问不到拥有者的 `cluster_url`：地址、反向代理、网络或服务器之间的防火墙有问题。`timevault-server cluster list` 会显示这个地址；在本服务器上打开 `<该地址>/healthz` 试试。
 - **这台服务器的页面显示某台服务器的文件夹无法列出的说明。** 那台服务器的 schema 在 15 秒内没有应答，或者读取失败；日志里有原因。
 
 ## 运维
@@ -1189,7 +1237,7 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 | 服务以数据库结构相关的提示退出 | 运行 `timevault-server migrate`，或设置 `TIMEVAULT_AUTO_MIGRATE=true`。 |
 | 服务以"no way to sign in"退出 | 设置 `TIMEVAULT_REDIS_URL`（公司账号）和/或 `TIMEVAULT_ADMIN_PASSWORD_HASH`（本地管理员；用 `timevault-server hash-password` 生成该值）。 |
 | 服务以与 `.env` 有关的错误退出 | 提示会指出文件和行号，绝不会显示该行内容。`TIMEVAULT_ENV_FILE` 必须指向一个存在的文件。 |
-| 站点设置页拒绝 `server_host` 或 `restore_display_root`（或服务以与它们有关的错误退出） | 提示会指出设置名和问题所在，绝不会显示它的值。主机名只能包含字母、数字、`-`、`_` 和 `.`；显示根路径必须形如 `\\server\share\folder`，共享名不能以 `$` 结尾，并且必须位于 `server_host` 上。 |
+| 站点设置页拒绝 `server_host` 或 `restore_display_root`（或服务以与它们有关的错误退出） | 提示会指出设置名和问题所在，绝不会显示它的值。主机名只能包含字母、数字、`-`、`_` 和 `.`；显示根路径必须形如 `\\server\share\folder`，共享名不能是 `IPC$`（自 1.2.0 起允许 `Programs$` 这样的隐藏共享），并且必须位于 `server_host` 上。 |
 | 添加或编辑监控文件夹被拒绝，提示"请填写显示文件夹"或"其他服务器上的文件夹不能在这里监控" | 设置了 `server_host`，所以显示文件夹是必填的，并且它的主机必须是那台服务器（提示里会点出两个主机名）。在该设置出现之前添加的文件夹没有显示文件夹；请在设置页给每个文件夹填上一个。 |
 | 服务以"another TimeVault service is already running against this database"退出 | 另一个 `timevault-server` 正在使用同一个数据库（schema）。请先停止那一个；它的锁会在其进程结束时释放。 |
 | 服务以"not a TimeVault repository"退出 | `TIMEVAULT_REPOSITORY_PATH` 指向的非空文件夹中没有 `timevault-repository.json`。请使用空文件夹。 |

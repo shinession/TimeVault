@@ -53,6 +53,14 @@ type Config struct {
 	SessionTTL        time.Duration
 	CookieSecure      bool
 
+	// ClusterKey is the 32-byte seed of the Ed25519 key with which this server calls the other servers of its group and
+	// answers their calls (TIMEVAULT_CLUSTER_KEY, base64). Empty means it neither calls nor answers: the other servers then
+	// show only the history of its folders. ClusterURL is the address at which the other servers call it, the address of
+	// its pages such as http://10.0.0.5/tv (the Site setting cluster_url); when that is empty it is
+	// http://<server_host><base_path>, and empty when server_host is not set.
+	ClusterKey []byte
+	ClusterURL string
+
 	// The company accounts live in Redis as app_user_* hashes (see internal/redisuser).
 	RedisURL       string
 	RedisKeyPrefix string
@@ -178,6 +186,9 @@ func Load(lookup Lookup) (Config, error) {
 	if c.BasePath, err = ParseBasePath(l.str("TIMEVAULT_BASE_PATH", "")); err != nil {
 		l.errs = append(l.errs, fmt.Errorf("TIMEVAULT_BASE_PATH %w", err))
 	}
+	if c.ClusterURL, err = parseClusterURL(l.str("TIMEVAULT_CLUSTER_URL", ""), c.ServerHost, c.BasePath); err != nil {
+		l.errs = append(l.errs, fmt.Errorf("TIMEVAULT_CLUSTER_URL %w", err))
+	}
 	if c.AvatarURL, err = parseAvatarURL(l.str("TIMEVAULT_AVATAR_URL", ""), c.ServerHost); err != nil {
 		l.errs = append(l.errs, fmt.Errorf("TIMEVAULT_AVATAR_URL %w", err))
 	}
@@ -214,6 +225,13 @@ func Load(lookup Lookup) (Config, error) {
 			l.errs = append(l.errs, fmt.Errorf("TIMEVAULT_SESSION_KEY: %w", err))
 		}
 		c.SessionKey = decoded
+	}
+	if key := l.str("TIMEVAULT_CLUSTER_KEY", ""); key != "" {
+		decoded, err := decodeClusterKey(key)
+		if err != nil {
+			l.errs = append(l.errs, fmt.Errorf("TIMEVAULT_CLUSTER_KEY: %w", err))
+		}
+		c.ClusterKey = decoded
 	}
 	switch strings.ToLower(l.str("TIMEVAULT_LOG_LEVEL", "info")) {
 	case "debug":
@@ -383,6 +401,8 @@ func (c Config) LogAttrs() []any {
 		"sso_require_same_ip", c.SSORequireSameIP,
 		"trusted_proxies", len(c.TrustedProxies),
 		"base_path", c.BasePath,
+		"cluster_url", c.ClusterURL,
+		"cluster_key", len(c.ClusterKey) > 0,
 		"avatar_url", c.AvatarURL,
 		"update_url", c.UpdateURL,
 		"update_interval", c.UpdateInterval.String(),
@@ -418,6 +438,8 @@ type Deployment struct {
 	SearchIndex        string // auto or off: whether the NTFS index may run
 	SSOHost            string // address of the single sign-on service, empty when single sign-on is off
 	BasePath           string // path prefix the site is served under behind a reverse proxy, empty when there is none
+	ClusterURL         string // address at which the other servers of the group call this one, empty when it is not known
+	ClusterKey         bool   // whether this server has a key for calling the other servers and answering them
 	AvatarURL          string // where the picture of an account is, {id} for the account name, empty when there are no pictures
 	UpdateURL          string // address of the release manifest, empty when the service does not update itself
 	UpdateInterval     time.Duration
@@ -445,6 +467,8 @@ func (c Config) Describe() Deployment {
 		SearchIndex:        c.SearchIndex,
 		SSOHost:            c.SSOHost,
 		BasePath:           c.BasePath,
+		ClusterURL:         c.ClusterURL,
+		ClusterKey:         len(c.ClusterKey) > 0,
 		AuthDisabled:       c.AuthDisabled,
 		AvatarURL:          c.AvatarURL,
 		UpdateURL:          c.UpdateURL,
@@ -521,6 +545,49 @@ func decodeKey(s string) ([]byte, error) {
 		}
 	}
 	return nil, errors.New("must be base64")
+}
+
+// decodeClusterKey reads TIMEVAULT_CLUSTER_KEY: the 32-byte seed of an Ed25519 key in base64, as
+// "timevault-server cluster keygen" writes it.
+func decodeClusterKey(s string) ([]byte, error) {
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(strings.TrimSpace(s)); err == nil {
+			if len(b) != 32 {
+				return nil, errors.New("must decode to exactly 32 bytes; make one with: timevault-server cluster keygen")
+			}
+			return b, nil
+		}
+	}
+	return nil, errors.New("must be base64; make one with: timevault-server cluster keygen")
+}
+
+// parseClusterURL reads the Site setting cluster_url: the http(s) address of the pages of this server as the other servers of
+// its group reach it, such as http://10.0.0.5/tv, without a query, a fragment or a user name. Empty means
+// http://<serverHost><basePath>, and nothing when serverHost is not a host name. A trailing slash is dropped.
+func parseClusterURL(raw, serverHost, basePath string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		if pathutil.ValidateHost(serverHost) != nil {
+			return "", nil
+		}
+		return "http://" + serverHost + basePath, nil
+	}
+	l := strings.ToLower(raw)
+	if !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
+		return "", errors.New("must be an http(s) address such as http://10.0.0.5/tv")
+	}
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || u.Hostname() == "":
+		return "", errors.New("is not a valid address; write it as http://host/path")
+	case u.User != nil:
+		return "", errors.New("must not contain a user name or password")
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "":
+		return "", errors.New("must not have a query or a fragment")
+	case len(raw) > 256:
+		return "", errors.New("is too long (at most 256 characters)")
+	}
+	return strings.TrimRight(raw, "/"), nil
 }
 
 // autoOrDuration reads a setting that is either "auto" or a duration from 0s to 6h.

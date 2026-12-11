@@ -15,7 +15,8 @@
         {{range .Rows}}
         <tr>
           <td><strong>{{.Name}}</strong>{{if .Self}} <span class="tv-chip tv-chip-same">{{$.T "servers.this"}}</span>{{end}}</td>
-          <td><span class="tv-chip tv-chip-server-{{.State}}" title="{{$.T (printf "servers.hint.%s" .State)}}">{{$.T (printf "servers.state.%s" .State)}}</span></td>
+          <td><span class="tv-chip tv-chip-server-{{.State}}" title="{{$.T (printf "servers.hint.%s" .State)}}">{{$.T (printf "servers.state.%s" .State)}}</span>
+            {{if and (eq (printf "%s" .State) "online") (eq (printf "%s" .Live) "not_callable")}}<span class="tv-chip tv-chip-warn" title="{{$.T "servers.live.not_callable"}}">{{$.T "servers.live.history_only"}}</span>{{end}}</td>
           <td>{{if .Version}}{{.Version}}{{else}}-{{end}}</td>
           <td class="num">{{if .Counted}}{{.Folders}}{{else}}-{{end}}</td>
           <td>{{$.TimeP .Latest}}</td>
@@ -23,6 +24,7 @@
           {{if $.ShowPhysical}}<td><code>{{.Schema}}</code> <span class="tv-muted tv-small">{{$.T "servers.contract" .Contract}}</span></td>{{end}}
           <td class="tv-actions">
             {{if .Readable}}
+            <a class="tv-btn tv-btn-small tv-btn-ghost" href="{{url "/explorer" "server" .Name}}">{{$.T "nav.explorer"}}</a>
             <a class="tv-btn tv-btn-small tv-btn-ghost" href="{{url "/history" "server" .Name}}">{{$.T "nav.history"}}</a>
             <a class="tv-btn tv-btn-small tv-btn-ghost" href="{{url "/backups" "server" .Name}}">{{$.T "nav.backups"}}</a>
             {{end}}

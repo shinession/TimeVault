@@ -245,7 +245,7 @@ func TestRestoreDisplayRoot(t *testing.T) {
 		}
 	}
 
-	invalid := []string{`D:\restores`, `\\srv`, `\\srv\C$`, `\\srv\share\..\x`, `\\srv\share\a*b`, `\\sr:v\share`, `restores`, `https://srv/share`}
+	invalid := []string{`D:\restores`, `\\srv`, `\\srv\IPC$`, `\\srv\share\..\x`, `\\srv\share\a*b`, `\\sr:v\share`, `restores`, `https://srv/share`}
 	for _, bad := range invalid {
 		_, err := load(root, bad, "")
 		if err == nil {

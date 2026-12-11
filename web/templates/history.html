@@ -44,19 +44,11 @@
       <span class="tv-point-meta">#{{.Point.Seq}} · {{$.VerifyLabel .Point.Verification}}</span>
     </a>
     {{end}}
-    {{if .Server}}
-    <span class="tv-point tv-point-now is-disabled" title="{{$.T "history.now_other_title"}}">
-      <span class="tv-point-dot"></span>
-      <span class="tv-point-time">{{$.T "history.now"}}</span>
-      <span class="tv-point-meta">{{$.T "history.now_other_hint"}}</span>
-    </span>
-    {{else}}
-    <a class="tv-point tv-point-now" href="{{url "/explorer" "source" $.Data.Source.ID "path" $.Data.Rel}}">
+    <a class="tv-point tv-point-now" href="{{url "/explorer" "source" $.Data.Source.ID "server" $.Data.Server "path" $.Data.Rel}}">
       <span class="tv-point-dot"></span>
       <span class="tv-point-time">{{$.T "history.now"}}</span>
       <span class="tv-point-meta">{{$.T "history.now_hint"}}</span>
     </a>
-    {{end}}
   </div>
 </section>
 

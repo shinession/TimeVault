@@ -11,6 +11,7 @@ import (
 	"timevault/internal/access"
 	"timevault/internal/auth"
 	"timevault/internal/catalog"
+	"timevault/internal/cluster"
 	"timevault/internal/pathutil"
 	"timevault/internal/service"
 )
@@ -31,36 +32,6 @@ type sourceGroup struct {
 	Options []sourceOption
 }
 
-// pickSource returns the folders the visitor may browse and the one selected by the "source" parameter
-// (the first when absent). selected is nil when there is none to show. A folder that is not among them, hidden
-// or not, is "not found".
-func (s *Server) pickSource(r *http.Request, sess auth.Session) (opts []sourceOption, selected *catalog.SourceSummary, err error) {
-	sources, err := s.visibleSources(r.Context(), sess)
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(sources) == 0 {
-		return nil, nil, nil
-	}
-	want := intParam(r, "source")
-	idx := 0
-	if want != 0 {
-		idx = -1
-		for i, src := range sources {
-			if src.ID == want {
-				idx = i
-			}
-		}
-		if idx < 0 {
-			return nil, nil, service.ErrNotFound
-		}
-	}
-	for i, src := range sources {
-		opts = append(opts, sourceOption{ID: src.ID, Name: src.Name, Selected: i == idx})
-	}
-	return opts, &sources[idx], nil
-}
-
 func cleanPathParam(r *http.Request) (string, error) {
 	return pathutil.CleanRel(r.FormValue("path"))
 }
@@ -68,33 +39,40 @@ func cleanPathParam(r *http.Request) (string, error) {
 // --- Explorer (live) -----------------------------------------------------------------
 
 type explorerData struct {
-	NoSources  bool
-	Sources    []sourceOption
-	Source     catalog.Source
-	Rel        string
-	Crumbs     []crumb
-	Listing    *service.LiveListing
-	Latest     *catalog.Point
-	Query      string
-	Search     *service.SearchPage
-	SearchMsg  string
-	SourceDown bool
-	// OtherServers says that this server is in a group: the page then tells that the folders of the other servers have
-	// no live view yet, and where their history is.
-	OtherServers bool
+	NoSources bool
+	// Groups are the folders the visitor may browse, by server, for the folder selector. Server is the other server that
+	// the selected folder is on, empty for a folder of this server; its live view is asked of that server. Unavailable
+	// names the servers of the group whose folders could not be listed right now.
+	Groups      []sourceGroup
+	Server      string
+	Unavailable []string
+	Source      catalog.Source
+	Rel         string
+	Crumbs      []crumb
+	Listing     *service.LiveListing
+	Latest      *catalog.Point
+	Query       string
+	Search      *service.SearchPage
+	SearchMsg   string
+	SourceDown  bool
+	// PeerNote says why the live view of a folder of another server cannot be shown right now (that server is offline,
+	// cannot be called, did not answer, or the visitor is the local administrator); its history still can.
+	PeerNote string
 	// List holds the controls (type filter, sort links, pager) of the folder listing or of the search results.
 	List listView
 }
 
 func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess auth.Session) {
-	opts, sel, err := s.pickSource(r, sess)
+	groups, rc, sel, unavailable, err := s.pickFolder(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
 	}
+	ctx := r.Context()
 	p := s.newPage(r, sess, "explorer.title", "explorer")
+	p.Scope = rc.name
 	if sel == nil {
-		p.Data = &explorerData{NoSources: true, OtherServers: s.opts.Group != nil}
+		p.Data = &explorerData{NoSources: true, Groups: groups, Server: rc.name, Unavailable: unavailable}
 		s.render(w, r, "explorer", http.StatusOK, p)
 		return
 	}
@@ -103,19 +81,20 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess aut
 		s.handleErr(w, r, err)
 		return
 	}
-	d := &explorerData{Sources: opts, Source: sel.Source, Rel: rel, Crumbs: crumbsFor(rel), Latest: sel.Latest, OtherServers: s.opts.Group != nil}
+	d := &explorerData{Groups: groups, Server: rc.name, Unavailable: unavailable, Source: sel.Source, Rel: rel, Crumbs: crumbsFor(rel), Latest: sel.Latest}
 	p.Data = d
 	p.locate(sel.Source, rel)
+	fixed := []any{"source", sel.ID, "server", rc.name}
 
 	if q := strings.TrimSpace(r.FormValue("q")); q != "" {
 		d.Query = q
 		lq := parseListQuery(r, searchPerPage)
-		page, err := s.svc.Search(r.Context(), sel.Source, q, (lq.Page-1)*lq.PerPage, lq.PerPage)
+		page, err := s.searchAt(ctx, sess, rc, sel.Source, q, (lq.Page-1)*lq.PerPage, lq.PerPage)
 		switch {
 		case err == nil:
 			d.Search = &page
 			d.List = p.newListView(lq, listSpec{
-				Path: "/explorer", Fixed: []any{"source", sel.ID, "q", q}, Choices: searchPerPage,
+				Path: "/explorer", Fixed: append(fixed, "q", q), Choices: searchPerPage,
 				Total: page.Total, Unfiltered: page.Total,
 			})
 			if d.List.Pager.Page != lq.Page {
@@ -124,6 +103,8 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess aut
 			}
 		case errors.Is(err, service.ErrSearchUnavailable):
 			d.SearchMsg = p.T("search.unavailable")
+		case peerProblem(err):
+			d.PeerNote = s.peerNote(p, err)
 		default:
 			if status, _ := classify(err); status == http.StatusBadRequest {
 				d.SearchMsg = p.T("search.invalid")
@@ -137,12 +118,12 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess aut
 	}
 
 	lq := parseListQuery(r, folderPerPage)
-	listing, err := s.svc.ListLive(r.Context(), sel.Source, rel, lq.options())
+	listing, err := s.liveAt(ctx, sess, rc, sel.Source, rel, lq.options())
 	switch {
 	case err == nil:
 		d.Listing = &listing
 		d.List = p.newListView(lq, listSpec{
-			Path: "/explorer", Fixed: []any{"source", sel.ID, "path", rel}, Choices: folderPerPage,
+			Path: "/explorer", Fixed: append(fixed, "path", rel), Choices: folderPerPage,
 			Facets: listing.Types, Total: listing.Total, Unfiltered: listing.Unfiltered,
 		})
 		if d.List.Pager.Page != lq.Page {
@@ -151,11 +132,35 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess aut
 		}
 	case errors.Is(err, service.ErrSourceUnavailable):
 		d.SourceDown = true
+	case peerProblem(err):
+		d.PeerNote = s.peerNote(p, err)
 	default:
 		s.handleErr(w, r, err)
 		return
 	}
 	s.render(w, r, "explorer", http.StatusOK, p)
+}
+
+// peerProblem says that the live part of another server's folder could not be asked of that server: it is offline, cannot
+// be called, did not answer or refused this server, or the visitor is the local administrator. The page then says why and
+// points to the history, which is read from the database.
+func peerProblem(err error) bool {
+	for _, e := range []error{cluster.ErrPeerOffline, cluster.ErrPeerNotCallable, cluster.ErrNoKey, cluster.ErrPeerUnreachable,
+		cluster.ErrPeerBusy, errPeerRefused, errLocalAdminElsewhere} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// peerNote is the text of a peerProblem for the page. A failure that is not the person's is logged.
+func (s *Server) peerNote(p *Page, err error) string {
+	_, key := classify(err)
+	if !errors.Is(err, cluster.ErrPeerOffline) && !errors.Is(err, errLocalAdminElsewhere) && !errors.Is(err, cluster.ErrPeerNotCallable) {
+		s.log.Warn("the live view of another server's folder could not be asked of that server", "server", p.Scope, "error", err)
+	}
+	return p.T(key)
 }
 
 // --- Time machine (history) ----------------------------------------------------------
@@ -423,12 +428,10 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request, sess aut
 		s.handleErr(w, r, err)
 		return
 	}
+	// The owner of a folder of another server says whether its repository holds the content (peer.go).
+	s.checkContent(ctx, sess, rc, src, &hist)
 	parent := pathutil.ParentRel(rel)
-	// The live view is only for the folders of this server; the folder of another server goes back to its history.
-	back := buildURL("/explorer", "source", src.ID, "path", parent)
-	if !rc.local() {
-		back = buildURL("/history", "source", src.ID, "server", rc.name, "path", parent)
-	}
+	back := buildURL("/explorer", "source", src.ID, "server", rc.name, "path", parent)
 	if ref := s.local(r.FormValue("back")); strings.HasPrefix(ref, "/history") || strings.HasPrefix(ref, "/explorer") {
 		if u, err := url.Parse(ref); err == nil && u.Host == "" && u.Scheme == "" {
 			back = ref

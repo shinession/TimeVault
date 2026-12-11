@@ -60,6 +60,8 @@ var siteEN = map[string]string{
 	"site.h.avatar_url":           "Where the picture of an account is, with {id} for the employee ID: an http(s) address, a path on the host of this site, or off. Empty: http://<server name>/api/static/hr/{id}.webp once the server name is set.",
 	"site.f.base_path":            "Address prefix",
 	"site.h.base_path":            "The path the site is served under behind a reverse proxy, such as /tv. Empty when the site is at the root of its address.",
+	"site.f.cluster_url":          "Address for the other servers",
+	"site.h.cluster_url":          "The address at which the other servers of the group reach the pages of this server, such as http://10.0.0.5/tv: they call it for the live view, the search and the content of the versions of this server's folders. Empty means http://<server name><address prefix>. Use an address that the other servers can reach (an IP address when they have no DNS).",
 	"site.f.trusted_proxies":      "Trusted reverse proxies",
 	"site.h.trusted_proxies":      "Addresses or CIDR ranges, separated by commas, whose X-Forwarded-For header is believed. Empty: only the address of the connection is known, which behind a proxy is the proxy's.",
 
@@ -167,6 +169,8 @@ var siteZH = map[string]string{
 	"site.h.avatar_url":           "账号头像的位置，用 {id} 代表工号：http(s) 地址、本站点所在主机上的路径，或 off。留空：设置了服务器名称后为 http://<服务器名称>/api/static/hr/{id}.webp。",
 	"site.f.base_path":            "地址前缀",
 	"site.h.base_path":            "在反向代理之后，站点所在的路径，例如 /tv。站点位于其地址根目录时留空。",
+	"site.f.cluster_url":          "供其他服务器访问的地址",
+	"site.h.cluster_url":          "组内其他服务器访问本服务器页面所用的地址，例如 http://10.0.0.5/tv：它们通过这个地址获取本服务器文件夹的实时视图、搜索结果和版本内容。留空表示 http://<服务器名称><地址前缀>。请使用其他服务器能访问到的地址（没有 DNS 时用 IP 地址）。",
 	"site.f.trusted_proxies":      "受信任的反向代理",
 	"site.h.trusted_proxies":      "其 X-Forwarded-For 头被采信的地址或 CIDR 范围，用逗号分隔。留空：只知道连接的地址，在代理之后那就是代理的地址。",
 

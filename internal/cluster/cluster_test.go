@@ -395,3 +395,84 @@ func TestAccountWithTheDocumentedGrantsCanReadAServer(t *testing.T) {
 		t.Error("the account could read the Site settings of the other server")
 	}
 }
+
+// A register of version 1 (TimeVault 1.1.0) keeps working for a server of this version, which reads and reports the columns
+// it has; once the register is upgraded the columns of version 2 are read and reported, and a server that was there before
+// keeps its row.
+func TestARegisterOfVersion1WorksUntilItIsUpgraded(t *testing.T) {
+	reg, schema, url, admin := newRegistry(t)
+	ctx := context.Background()
+	// Make the register look as 1.1.0 made it: without the columns of version 2 and without its migration.
+	for _, stmt := range []string{
+		`ALTER TABLE ` + schema + `.servers DROP COLUMN api_url, DROP COLUMN public_key, DROP COLUMN api`,
+		`DELETE FROM ` + schema + `.schema_migrations WHERE version = 2`,
+	} {
+		if _, err := admin.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := reg.Register(ctx, "alpha", "tvtest_alpha", "me"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Detect(ctx); err != nil || reg.PeerColumns() {
+		t.Fatalf("Detect on a register of version 1 = %v, PeerColumns %v", err, reg.PeerColumns())
+	}
+	rep := cluster.Report{Version: "1.2.0", APIURL: "http://alpha.test/tv", PublicKey: "key", API: cluster.PeerAPI}
+	if ok, err := reg.Heartbeat(ctx, "tvtest_alpha", rep); err != nil || !ok {
+		t.Fatalf("a report into a register of version 1 = %v, %v", ok, err)
+	}
+	servers, err := reg.List(ctx)
+	if err != nil || len(servers) != 1 || servers[0].Version != "1.2.0" || servers[0].API != 0 || servers[0].APIURL != "" {
+		t.Fatalf("List of a register of version 1 = %+v, %v", servers, err)
+	}
+
+	applied, err := cluster.Upgrade(ctx, url, schema)
+	if err != nil || len(applied) != 1 {
+		t.Fatalf("Upgrade = %v, %v", applied, err)
+	}
+	if applied, err := cluster.Upgrade(ctx, url, schema); err != nil || len(applied) != 0 {
+		t.Fatalf("a second Upgrade = %v, %v", applied, err)
+	}
+	if err := reg.Detect(ctx); err != nil || !reg.PeerColumns() {
+		t.Fatalf("Detect after the upgrade = %v, PeerColumns %v", err, reg.PeerColumns())
+	}
+	if ok, err := reg.Heartbeat(ctx, "tvtest_alpha", rep); err != nil || !ok {
+		t.Fatalf("a report after the upgrade = %v, %v", ok, err)
+	}
+	servers, err = reg.List(ctx)
+	if err != nil || len(servers) != 1 {
+		t.Fatalf("List after the upgrade = %+v, %v", servers, err)
+	}
+	if s := servers[0]; s.APIURL != rep.APIURL || s.PublicKey != rep.PublicKey || s.API != cluster.PeerAPI || s.Name != "alpha" {
+		t.Fatalf("the row after the upgrade = %+v", s)
+	}
+	// A server of 1.1.0 reports without the new columns: they keep what this version reported.
+	if _, err := admin.Exec(ctx, `UPDATE `+schema+`.servers SET version = '1.1.0', last_seen = now() WHERE name = 'alpha'`); err != nil {
+		t.Fatal(err)
+	}
+	if servers, err = reg.List(ctx); err != nil || servers[0].Version != "1.1.0" {
+		t.Fatalf("List after a report of 1.1.0 = %+v, %v", servers, err)
+	}
+}
+
+// The live state of a server says whether the pages may ask it for the live part of its folders.
+func TestTheLiveStateOfAServer(t *testing.T) {
+	callable := cluster.Server{Name: "beta", APIURL: "http://beta.test/tv", PublicKey: "key", API: cluster.PeerAPI}
+	cases := []struct {
+		name string
+		e    cluster.Entry
+		want cluster.Live
+	}{
+		{"this server", cluster.Entry{Self: true, State: cluster.StateOnline}, cluster.LiveOK},
+		{"online and callable", cluster.Entry{Server: callable, State: cluster.StateOnline}, cluster.LiveOK},
+		{"offline", cluster.Entry{Server: callable, State: cluster.StateOffline}, cluster.LiveOffline},
+		{"waiting", cluster.Entry{Server: callable, State: cluster.StateWaiting}, cluster.LiveOffline},
+		{"an earlier version", cluster.Entry{Server: cluster.Server{Name: "beta", APIURL: "http://beta.test/tv", PublicKey: "key"}, State: cluster.StateOnline}, cluster.LiveNotCallable},
+		{"no address", cluster.Entry{Server: cluster.Server{Name: "beta", PublicKey: "key", API: cluster.PeerAPI}, State: cluster.StateOnline}, cluster.LiveNotCallable},
+	}
+	for _, c := range cases {
+		if got := c.e.Live(); got != c.want {
+			t.Errorf("%s: Live = %s, want %s", c.name, got, c.want)
+		}
+	}
+}

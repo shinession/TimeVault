@@ -59,15 +59,16 @@ func TestAddSourceDisplayPathPolicy(t *testing.T) {
 		{"an address", strict, `\\10.1.2.3\TimeVault`, "errors.display_host", []any{"10.1.2.3", displayTestHost}, ""},
 		{"a drive path", strict, `D:\TimeVault\monitor`, "errors.display_invalid", []any{`D:\TimeVault\monitor`}, ""},
 		{"no share", strict, `\\sgmeslt595.co.murata.local`, "errors.display_invalid", []any{`\\sgmeslt595.co.murata.local`}, ""},
-		{"a hidden share", strict, `\\sgmeslt595.co.murata.local\C$\Users`, "errors.display_invalid", []any{`\\sgmeslt595.co.murata.local\C$\Users`}, ""},
+		{"a hidden share", strict, `\\sgmeslt595.co.murata.local\Programs$\docs`, "", nil, `\\sgmeslt595.co.murata.local\Programs$\docs`},
+		{"the IPC share, which holds no files", strict, `\\sgmeslt595.co.murata.local\IPC$\x`, "errors.display_invalid", []any{`\\sgmeslt595.co.murata.local\IPC$\x`}, ""},
 		{"a parent folder", strict, `\\sgmeslt595.co.murata.local\TimeVault\..\x`, "errors.display_invalid", []any{`\\sgmeslt595.co.murata.local\TimeVault\..\x`}, ""},
 		{"a forbidden character", strict, `\\sgmeslt595.co.murata.local\TimeVault\a*b`, "errors.display_invalid", []any{`\\sgmeslt595.co.murata.local\TimeVault\a*b`}, ""},
-		{"syntax comes before the host", strict, `\\other\C$`, "errors.display_invalid", []any{`\\other\C$`}, ""},
+		{"syntax comes before the host", strict, `\\other\IPC$`, "errors.display_invalid", []any{`\\other\IPC$`}, ""},
 
 		{"optional without a server host", open, "", "", nil, ""},
 		{"any host without a server host", open, `//Other-Server/Share/Folder/`, "", nil, `\\Other-Server\Share\Folder`},
 		{"syntax is checked without a server host", open, `D:\TimeVault\monitor`, "errors.display_invalid", []any{`D:\TimeVault\monitor`}, ""},
-		{"a hidden share without a server host", open, `\\srv\ADMIN$`, "errors.display_invalid", []any{`\\srv\ADMIN$`}, ""},
+		{"a hidden share without a server host", open, `\\srv\ADMIN$`, "", nil, `\\srv\ADMIN$`},
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
