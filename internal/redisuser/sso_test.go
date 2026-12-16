@@ -147,3 +147,30 @@ func TestIdentifyFindsAnActiveAccountByEmployeeID(t *testing.T) {
 		t.Errorf("Identify while Redis is down = %v, want unavailable", err)
 	}
 }
+
+// fixedResults is a sign-on service that is asked itself.
+type fixedResults struct {
+	res auth.SSOResult
+	err error
+}
+
+func (f fixedResults) SSOResult(context.Context, string) (auth.SSOResult, error) { return f.res, f.err }
+
+func TestSSOResultComesFromTheServiceWhenItIsAskedItself(t *testing.T) {
+	d, mr, logs := newDirectoryOf(t, alice())
+	mr.Set(ssoPrefix+ssoTestToken, string(zl(pyDictPickle("status", "ok", "ee_code", "E9999"))))
+	want := auth.SSOResult{Status: "ok", ECode: "E1001"}
+	d.UseSSO(fixedResults{res: want})
+	if got, err := d.SSOResult(context.Background(), ssoTestToken); err != nil || got != want {
+		t.Errorf("%+v, %v: Redis must not be read", got, err)
+	}
+	for _, answer := range []error{auth.ErrSSOPending, auth.ErrUnavailable, auth.ErrInvalidCredentials} {
+		d.UseSSO(fixedResults{err: answer})
+		if _, err := d.SSOResult(context.Background(), ssoTestToken); !errors.Is(err, answer) {
+			t.Errorf("%v, want %v", err, answer)
+		}
+	}
+	if n := strings.Count(logs.String(), "cannot be read"); n != 1 {
+		t.Errorf("only an unreadable result is logged here, %d lines: %s", n, logs)
+	}
+}

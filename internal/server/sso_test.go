@@ -400,6 +400,37 @@ func TestSSOWaitsOutAnUnavailableDirectory(t *testing.T) {
 	}
 }
 
+// The sign-on service gives a result out once, so the server keeps it while the accounts cannot be looked up.
+func TestSSOKeepsAResultThatCanBeReadOnlyOnce(t *testing.T) {
+	h := ssoHarness(t, nil)
+	v := h.visitor()
+	_, start := v.ssoStart("/")
+	h.dir.setSSO(start.Token, okResult(v, userID, `CO\e1001`))
+	set := func(noAccounts bool) {
+		h.dir.mu.Lock()
+		defer h.dir.mu.Unlock()
+		h.dir.ssoOnce, h.dir.noAccounts = true, noAccounts
+	}
+
+	set(true)
+	for range 2 {
+		if got := v.ssoPoll(start.Token); got["status"] != "unavailable" || v.signedInAs() != "" {
+			t.Fatalf("poll while the accounts are down = %v, want unavailable", got)
+		}
+	}
+	if n := h.dir.looks(); n != 1 {
+		t.Errorf("the result was asked for %d times", n)
+	}
+	set(false)
+	if got := v.ssoPoll(start.Token); got["status"] != "ok" || v.signedInAs() != userID {
+		t.Fatalf("poll after the accounts are back = %v; an outage must not use up the sign-in", got)
+	}
+	// and it is used up after that
+	if got := v.ssoPoll(start.Token); got["status"] != "expired" {
+		t.Errorf("a second sign-in with the token = %v", got)
+	}
+}
+
 func TestSSOTokensAreUnknownExpiredOrBounded(t *testing.T) {
 	h := ssoHarness(t, nil)
 	v := h.visitor()

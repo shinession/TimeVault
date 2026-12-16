@@ -146,6 +146,7 @@ The `.env` file holds only the settings below; each is an environment variable o
 | `TIMEVAULT_ADMIN_PASSWORD_HASH` | none (optional) | Output of `timevault-server hash-password`. Creates a local administrator who can sign in even when Redis is down; the name is never looked up in Redis. Without it the service needs `TIMEVAULT_REDIS_URL` (unless sign-in is disabled), and the Site settings can only be changed with `timevault-server settings`. Secret. |
 | `TIMEVAULT_SESSION_KEY` | random per start | Base64 text that decodes to at least 32 bytes. Set it so sessions and restore confirmations survive a restart. Secret. |
 | `TIMEVAULT_CLUSTER_KEY` | empty | The private key with which this server calls the other servers of its group and answers their calls: the 32-byte seed of an Ed25519 key in base64, as `timevault-server cluster keygen` prints it. Empty: the server neither calls nor answers, and the folders of other servers show only their history. Secret. |
+| `TIMEVAULT_SSO_KEY` | empty | Since 1.2.1: the key of TimeVault at the company sign-on service, as its `scripts/new_key.py timevault` prints it (16 to 200 characters without spaces). With it TimeVault asks the service itself for the result of a single sign-in (the service needs version 0.1.3 or later); empty: the result is read from Redis. It is used only when the Site setting `sso_host` is set. One key serves every TimeVault server. Secret. |
 
 Variables used only by the helper scripts and tests, kept in the same `.env` (the service ignores them): `TIMEVAULT_GO_ROOT`, `TIMEVAULT_PG_BIN` and `TIMEVAULT_TEST_DATABASE_URL` (see [Tests](#tests)). [configs/timevault.example.env](../configs/timevault.example.env) is a template with placeholders.
 
@@ -297,7 +298,9 @@ Optional. A person who is signed in to Windows at the company can sign in to Tim
 **Turn it on**
 
 1. Set the Site setting `sso_host` to the address of the sign-on service, `<sso.example.local>` (`host`, `host:port` or `http(s)://host[:port]`), on **Settings → Site settings**, group **Sign-in**. It is a setting of its own because the address may change. Restart the service (**Restart now**). The login page now has the button **Sign in with Windows (SSO)**, and the start-up log and the Site settings page show the sign-on service (`sso_host`). Without the setting the login page is as before.
-2. The sign-on service has to write its results (`sso_login_<token>`) to the Redis that `TIMEVAULT_REDIS_URL` points at (the same database number), and the Redis account of TimeVault has to be allowed to read them. TimeVault only reads them; it never deletes the key, and the sign-on service lets it expire after 5 minutes.
+2. Choose how TimeVault gets the result of a sign-in:
+   - **With a key (recommended, since 1.2.1).** Make a key for TimeVault at the sign-on service (`python scripts\new_key.py timevault` in its repository; the entry goes into `clients` of its `config.json`), put the key into `.env` as `TIMEVAULT_SSO_KEY` and restart the service. TimeVault then asks `POST <sso_host>/sso/api/result`, the log of the sign-on service names TimeVault as the caller, and the key can be ended there for TimeVault alone. The start-up log says `single sign-on asks the sign-on service with the key of TimeVault`, or `single sign-on does not work now` with the reason: the service does not know the key, is older than 0.1.3, or does not answer. To go back, remove the setting and restart.
+   - **Without a key.** The sign-on service has to write its results (`sso_login_<token>`) to the Redis that `TIMEVAULT_REDIS_URL` points at (the same database number), and the Redis account of TimeVault has to be allowed to read them. TimeVault only reads them; it never deletes the key, and the sign-on service lets it expire after 5 minutes.
 3. Behind a reverse proxy (the usual case) choose one of two ways:
    - **Recommended.** List the proxies in the Site setting `trusted_proxies` (addresses or CIDR ranges separated by commas). The proxy has to put the address of the browser into the `X-Forwarded-For` header, and to pass the `Host` header unchanged, because the check that a request comes from the site itself compares `Origin` with `Host`. TimeVault then also writes the real address into the **From** column of the audit log and counts sign-in attempts per browser instead of per proxy. A tested nginx block is in [Behind a reverse proxy under a path](#behind-a-reverse-proxy-under-a-path).
    - Set the Site setting `sso_require_same_ip` to `false`. The address of the browser is then not compared with the one that the sign-on service saw. This is weaker; see ADR 0009.
@@ -793,6 +796,7 @@ go build -trimpath -ldflags "-s -w" -o timevault-server.exe ./cmd/timevault-serv
 | `TIMEVAULT_ADMIN_PASSWORD_HASH` | 无（可选） | `timevault-server hash-password` 的输出。创建一个即使 Redis 不可用也能登录的本地管理员；它的名字永远不会到 Redis 中查找。没有它时，服务需要 `TIMEVAULT_REDIS_URL`（除非关闭了登录），并且站点设置只能用 `timevault-server settings` 修改。机密。 |
 | `TIMEVAULT_SESSION_KEY` | 每次启动随机生成 | 解码后至少 32 字节的 Base64 文本。设置它可使会话和恢复确认在重启后仍然有效。机密。 |
 | `TIMEVAULT_CLUSTER_KEY` | 空 | 本服务器调用组内其他服务器、并响应它们的调用所用的私钥：Ed25519 密钥的 32 字节种子，Base64 格式，即 `timevault-server cluster keygen` 打印的内容。留空：服务器既不调用也不响应，其他服务器的文件夹只显示历史。机密。 |
+| `TIMEVAULT_SSO_KEY` | 空 | 自 1.2.1 起：TimeVault 在公司单点登录服务中的 key，由该服务的 `scripts/new_key.py timevault` 生成（16 到 200 个字符，不含空格）。有它时，TimeVault 直接向该服务询问单点登录的结果（该服务需要 0.1.3 或更高版本）；为空时从 Redis 读取结果。只有设置了站点设置 `sso_host` 时才会用到。所有 TimeVault 服务器共用一个 key。机密。 |
 
 仅供辅助脚本和测试使用、同样放在这个 `.env` 里的变量（服务会忽略它们）：`TIMEVAULT_GO_ROOT`、`TIMEVAULT_PG_BIN` 和 `TIMEVAULT_TEST_DATABASE_URL`（见[测试](#测试)）。[configs/timevault.example.env](../configs/timevault.example.env) 是带占位符的模板。
 
@@ -944,7 +948,9 @@ go test ./... -count=1
 **如何开启**
 
 1. 把站点设置 `sso_host` 设为单点登录服务的地址，`<sso.example.local>`（`host`、`host:port` 或 `http(s)://host[:port]`），在**设置 → 站点设置**，分组**登录**。因为地址可能变更，所以它是一个单独的设置。重启服务（**立即重启**）。登录页现在有按钮**使用 Windows 账号登录（SSO）**，启动日志和站点设置页会显示单点登录服务（`sso_host`）。没有这个设置时，登录页与以前一样。
-2. 单点登录服务必须把它的结果（`sso_login_<token>`）写入 `TIMEVAULT_REDIS_URL` 所指的 Redis（相同的数据库编号），并且 TimeVault 的 Redis 账号必须被允许读取它们。TimeVault 只读取它们；它从不删除这个键，单点登录服务会在 5 分钟后让它过期。
+2. 选择 TimeVault 如何取得登录结果：
+   - **使用 key（推荐，自 1.2.1 起）。** 在单点登录服务中为 TimeVault 生成一个 key（在它的仓库中运行 `python scripts\new_key.py timevault`，条目加入它的 `config.json` 的 `clients`），把 key 以 `TIMEVAULT_SSO_KEY` 写入 `.env`，然后重启服务。此后 TimeVault 询问 `POST <sso_host>/sso/api/result`，单点登录服务的日志会写明调用方是 TimeVault，并且可以在那里只停用 TimeVault 的 key。启动日志会写 `single sign-on asks the sign-on service with the key of TimeVault`，或写 `single sign-on does not work now` 及原因：该服务不认识这个 key、版本低于 0.1.3，或没有应答。要退回时，删除该设置并重启。
+   - **不使用 key。** 单点登录服务必须把它的结果（`sso_login_<token>`）写入 `TIMEVAULT_REDIS_URL` 所指的 Redis（同一个数据库编号），并且 TimeVault 的 Redis 账号必须有权读取它们。TimeVault 只读取，从不删除这个键，由单点登录服务让它在 5 分钟后过期。
 3. 在反向代理之后（通常的情况），二选一：
    - **推荐。** 把代理列在站点设置 `trusted_proxies` 中（用逗号分隔的地址或 CIDR 范围）。代理必须把浏览器的地址放进 `X-Forwarded-For` 头，并且原样传递 `Host` 头，因为"请求来自站点本身"的检查会比较 `Origin` 和 `Host`。这样 TimeVault 也会把真实地址写入审计日志的**来源**列，并按浏览器而不是按代理统计登录尝试。测试过的 nginx 配置块见[放在带路径前缀的反向代理之后](#放在带路径前缀的反向代理之后)。
    - 把站点设置 `sso_require_same_ip` 设为 `false`。这样就不再拿浏览器的地址与单点登录服务看到的地址比较。这样做较弱；见 ADR 0009。

@@ -37,6 +37,7 @@ type ssoFlow struct {
 	next    string // where the browser goes when the sign-in succeeds
 	created time.Time
 	polled  time.Time
+	result  *auth.SSOResult // what the sign-on service recorded, once it was read
 }
 
 // ssoFlows remembers the sign-ins in progress. A token is only accepted while it is here, and is removed
@@ -96,6 +97,16 @@ func (f *ssoFlows) allowPoll(token string, now time.Time) bool {
 	}
 	fl.polled = now
 	return true
+}
+
+// keep remembers the result of a flow until the sign-in ends: the sign-on service may give it out only once, and an account
+// that cannot be looked up now is tried again at the next look.
+func (f *ssoFlows) keep(token string, res auth.SSOResult) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if fl, ok := f.flows[token]; ok {
+		fl.result = &res
+	}
 }
 
 func (f *ssoFlows) drop(token string) {
@@ -217,21 +228,26 @@ func (s *Server) handleSSOPoll(w http.ResponseWriter, r *http.Request) {
 	}
 
 	signOn := s.auth.SSO()
-	res, err := signOn.SSOResult(r.Context(), token)
-	switch {
-	case errors.Is(err, auth.ErrSSOPending):
-		reply("pending")
-		return
-	case errors.Is(err, auth.ErrUnavailable):
-		s.log.Warn("single sign-on failed: the user directory cannot be reached", "error", err)
-		reply("unavailable")
-		return
-	case err != nil:
-		s.sso.drop(token)
-		failed("sso", "result_unreadable", nil)
-		reply("denied")
-		return
+	if flow.result == nil {
+		res, err := signOn.SSOResult(r.Context(), token)
+		switch {
+		case errors.Is(err, auth.ErrSSOPending):
+			reply("pending")
+			return
+		case errors.Is(err, auth.ErrUnavailable):
+			s.log.Warn("single sign-on failed: the result of the sign-on service cannot be asked for", "error", err)
+			reply("unavailable")
+			return
+		case err != nil:
+			s.sso.drop(token)
+			failed("sso", "result_unreadable", nil)
+			reply("denied")
+			return
+		}
+		s.sso.keep(token, res)
+		flow.result = &res
 	}
+	res := *flow.result
 	if res.Status != "ok" || res.ECode == "" {
 		s.sso.drop(token)
 		failed(ssoActor(res.WindowsUser), "no_windows_user", map[string]any{"status": res.Status})
@@ -247,7 +263,7 @@ func (s *Server) handleSSOPoll(w http.ResponseWriter, r *http.Request) {
 	id, err := signOn.Identify(r.Context(), res.ECode)
 	switch {
 	case errors.Is(err, auth.ErrUnavailable):
-		// The result is still there, so the next look tries again.
+		// The result is kept with the sign-in, so the next look tries again.
 		s.log.Warn("single sign-on failed: the user directory cannot be reached", "error", err)
 		reply("unavailable")
 		return

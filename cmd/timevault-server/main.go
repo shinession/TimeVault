@@ -47,6 +47,7 @@ import (
 	"timevault/internal/server"
 	"timevault/internal/service"
 	"timevault/internal/sitesettings"
+	"timevault/internal/ssoclient"
 	"timevault/internal/update"
 	"timevault/internal/weblog"
 	"timevault/migrations"
@@ -55,7 +56,7 @@ import (
 
 // version is the one place the program version is written. The build command in docs/runbook.md does not
 // set it: -ldflags "-X main.version=..." would replace it, and an old copy of that command stamps an old number.
-var version = "1.2.0"
+var version = "1.2.1"
 
 func main() {
 	cmd := "serve"
@@ -254,6 +255,30 @@ func runCheckRedisUsers() error {
 	fmt.Print(report.Format())
 	if report.Records == 0 {
 		return errors.New("no readable user record was found under the key prefix, so nobody could sign in")
+	}
+	return nil
+}
+
+// useSSOKey makes the directory ask the sign-on service itself for the results of its sign-ins when there is a key for it
+// (TIMEVAULT_SSO_KEY), and says in the log whether the service takes the key. A service that does not answer now may
+// answer later, so that does not stop the start.
+func useSSOKey(ctx context.Context, cfg config.Config, directory *redisuser.Directory, log *slog.Logger) error {
+	switch {
+	case cfg.SSOHost == "":
+		return nil
+	case cfg.SSOKey == "":
+		log.Info("single sign-on reads its results from Redis: set TIMEVAULT_SSO_KEY to ask the sign-on service with a key of TimeVault")
+		return nil
+	}
+	client, err := ssoclient.New(cfg.SSOHost, cfg.SSOKey, 5*time.Second)
+	if err != nil {
+		return fmt.Errorf("single sign-on: %w", err)
+	}
+	directory.UseSSO(client)
+	if err := client.Check(ctx); err != nil {
+		log.Warn("single sign-on does not work now; people can still sign in with their password", "sso_host", cfg.SSOHost, "error", err)
+	} else {
+		log.Info("single sign-on asks the sign-on service with the key of TimeVault", "sso_host", cfg.SSOHost)
 	}
 	return nil
 }
@@ -457,6 +482,9 @@ func runServe(exe string, again *restart) error {
 			log.Info("user directory reachable", "addr", store.Addr())
 		}
 		cancelPing()
+		if err := useSSOKey(ctx, cfg, directory, log); err != nil {
+			return err
+		}
 	}
 	am, err := auth.NewManager(authOptions)
 	if err != nil {

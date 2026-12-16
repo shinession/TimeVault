@@ -39,8 +39,11 @@ type fakeDirectory struct {
 	accounts map[string]fakeAccount
 	down     bool
 	// sso holds what the single sign-on service recorded, by token; ssoLooks counts how often it was asked.
-	sso      map[string]auth.SSOResult
-	ssoLooks int
+	// With ssoOnce a result is gone once it was read, as when the sign-on service itself is asked; noAccounts makes the
+	// accounts unavailable while the sign-on service answers.
+	sso                 map[string]auth.SSOResult
+	ssoLooks            int
+	ssoOnce, noAccounts bool
 }
 
 var _ auth.SSODirectory = (*fakeDirectory)(nil)
@@ -75,13 +78,16 @@ func (d *fakeDirectory) SSOResult(_ context.Context, token string) (auth.SSOResu
 	case r.Status == "unreadable":
 		return auth.SSOResult{}, auth.ErrInvalidCredentials
 	}
+	if d.ssoOnce {
+		delete(d.sso, token)
+	}
 	return r, nil
 }
 
 func (d *fakeDirectory) Identify(_ context.Context, ecode string) (auth.Identity, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.down {
+	if d.down || d.noAccounts {
 		return auth.Identity{}, auth.ErrUnavailable
 	}
 	for _, a := range d.accounts {

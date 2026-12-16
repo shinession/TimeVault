@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"timevault/internal/pathutil"
+	"timevault/internal/ssoclient"
 )
 
 // Config is the validated runtime configuration.
@@ -76,6 +77,9 @@ type Config struct {
 	// SSOHost is where the single sign-on service lives, as scheme://host[:port] with no path (TIMEVAULT_SSO_HOST).
 	// Empty means the login page offers no single sign-on.
 	SSOHost string
+	// SSOKey is the key of TimeVault at the single sign-on service (TIMEVAULT_SSO_KEY), with which the service itself is
+	// asked for the result of a sign-in. Empty means the result is read from the Redis of the user directory. A secret.
+	SSOKey string
 	// SSORequireSameIP lets a single sign-on succeed only when the browser that asked for it has the address the
 	// sign-on service saw (TIMEVAULT_SSO_REQUIRE_SAME_IP).
 	SSORequireSameIP bool
@@ -179,6 +183,9 @@ func Load(lookup Lookup) (Config, error) {
 	}
 	if c.SSOHost, err = parseSSOHost(l.str("TIMEVAULT_SSO_HOST", "")); err != nil {
 		l.errs = append(l.errs, fmt.Errorf("TIMEVAULT_SSO_HOST: %w", err))
+	}
+	if c.SSOKey = strings.TrimSpace(l.str("TIMEVAULT_SSO_KEY", "")); c.SSOKey != "" && !ssoclient.ValidKey(c.SSOKey) {
+		l.errs = append(l.errs, errors.New("TIMEVAULT_SSO_KEY is not a key of the sign-on service: 16 to 200 characters without spaces, as its scripts/new_key.py prints it"))
 	}
 	if c.TrustedProxies, err = parseProxies(l.str("TIMEVAULT_TRUSTED_PROXIES", "")); err != nil {
 		l.errs = append(l.errs, fmt.Errorf("TIMEVAULT_TRUSTED_PROXIES: %w", err))
@@ -398,6 +405,7 @@ func (c Config) LogAttrs() []any {
 		"job_workers", c.JobWorkers,
 		"hash_workers", c.HashWorkers,
 		"sso_host", c.SSOHost,
+		"sso_key", c.SSOKey != "",
 		"sso_require_same_ip", c.SSORequireSameIP,
 		"trusted_proxies", len(c.TrustedProxies),
 		"base_path", c.BasePath,

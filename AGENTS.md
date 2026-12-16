@@ -76,6 +76,8 @@ Do not hard-code:
 
 Use the project's existing configuration mechanism, such as environment variables or configuration files.
 
+A settings file must keep working when the program moves to another version, in both directions. A program ignores the keys of its settings file that it does not know (they may come from a newer version, for example after a rollback) and does not refuse to start: it lists them in a warning when it starts and in the output of its check command (such as `-check`), so a misspelt key is still seen. A known key with a wrong value is still an error. Do not use `DisallowUnknownFields` (or the like) for settings files; the bodies of requests may stay strict. Why: api 0.3.4 refused to start with any `api.json` that held a key of 0.3.5 (`sign_in_scopes`), so the settings could not be copied before an update, and a rollback needed the old file back (2026-12-13).
+
 Do not expose secret values in source code, documentation, logs, screenshots, test output, or generated examples.
 
 ## 5. Database
@@ -551,6 +553,8 @@ When the user asks for a commit, sync it with GitHub as part of the same request
 - 特定环境数据库连接字符串
 
 应使用项目现有的配置机制，例如环境变量或配置文件。
+
+设置文件在程序升级和降级到其他版本时都必须能继续使用。程序遇到设置文件里不认识的键时要忽略（它们可能来自更新的版本，例如回退之后），不能因此拒绝启动：启动时在一条警告里列出这些键，检查命令（例如 `-check`）的输出里也列出，这样拼错的键仍然看得到。认识的键如果值不对，仍然是错误。设置文件不要用 `DisallowUnknownFields`（或类似的做法）；请求体可以保持严格。原因：api 0.3.4 遇到任何含有 0.3.5 新键（`sign_in_scopes`）的 `api.json` 都拒绝启动，所以不能在更新之前先复制设置，回退时还得找回旧文件（2026-12-13）。
 
 不要在源代码、文档、日志、截图、测试输出或生成的示例中暴露机密值。
 

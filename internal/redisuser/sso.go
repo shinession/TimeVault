@@ -116,8 +116,25 @@ func ssoTime(v value) (time.Time, bool) {
 
 var _ auth.SSODirectory = (*Directory)(nil)
 
+// SSOResults gives out the results of the single sign-on service, with the answers of auth.SSODirectory
+// (ssoclient.Client).
+type SSOResults interface {
+	SSOResult(ctx context.Context, token string) (auth.SSOResult, error)
+}
+
+// UseSSO makes the Directory ask the sign-on service itself for the result of a sign-in instead of reading it from Redis.
+// Call it before the Directory is used.
+func (d *Directory) UseSSO(results SSOResults) { d.results = results }
+
 // SSOResult implements auth.SSODirectory.
 func (d *Directory) SSOResult(ctx context.Context, token string) (auth.SSOResult, error) {
+	if d.results != nil {
+		res, err := d.results.SSOResult(ctx, token)
+		if errors.Is(err, auth.ErrInvalidCredentials) {
+			d.log.Warn("single sign-on refused: the result of the sign-on service cannot be read", "error", err)
+		}
+		return res, err
+	}
 	res, err := d.store.SSOResult(ctx, token)
 	switch {
 	case err == nil:

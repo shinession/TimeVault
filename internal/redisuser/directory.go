@@ -16,6 +16,9 @@ import (
 type Directory struct {
 	store *Store
 	log   *slog.Logger
+	// results is the sign-on service when it is asked itself for the result of a sign-in (UseSSO), nil when the result is
+	// read from Redis.
+	results SSOResults
 	// accounts is the list of accounts kept by Accounts; clock tells it how old that is.
 	accounts accountList
 	clock    func() time.Time

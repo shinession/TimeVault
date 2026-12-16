@@ -6,6 +6,8 @@ Accepted for 0.1.4 (2026-11-16). Extends the sign-in of [0005](./0005-redis-user
 
 **Update, 1.0.1.** The settings that this record names as `TIMEVAULT_*` variables (`TIMEVAULT_SSO_HOST`, `TIMEVAULT_SSO_REQUIRE_SAME_IP`, `TIMEVAULT_TRUSTED_PROXIES`) are Site settings now ([0017](./0017-site-settings-in-the-database.md)): `sso_host`, `sso_require_same_ip` and `trusted_proxies`, edited by the local administrator. The record is left as it was written.
 
+**Update, 1.2.1.** With `TIMEVAULT_SSO_KEY` the result is no longer read from Redis: the server asks the sign-on service itself (`POST <sign-on host>/sso/api/result`) with a key that belongs to TimeVault, because the shared Redis does not tell the service who reads a result and cannot be closed for one application. The service gives a result out once, so the flow keeps it in memory until the sign-in ends. Everything else of this record holds. Without a key the result is read from Redis as described here.
+
 ## Context
 
 - Up to 0.1.3 a person signed in with an account (employee ID, name or e-mail) and the password stored in the Redis user directory.
@@ -70,6 +72,8 @@ Accepted for 0.1.4 (2026-11-16). Extends the sign-in of [0005](./0005-redis-user
 于 2026-11-16 在 0.1.4 中被接受。扩展 [0005](./0005-redis-user-directory-and-open-browsing.md) 的登录；账号、角色和开放浏览保持不变。于 0.1.6（2026-11-17）更新：两层代理，以及被拒绝的地址检查会记录什么（见 [0.1.6 的更新](#016-的更新两层代理)）。
 
 **更新，1.0.1 版。** 本记录中以 `TIMEVAULT_*` 变量命名的设置（`TIMEVAULT_SSO_HOST`、`TIMEVAULT_SSO_REQUIRE_SAME_IP`、`TIMEVAULT_TRUSTED_PROXIES`），现在都是站点设置（[0017](./0017-site-settings-in-the-database.md)）：`sso_host`、`sso_require_same_ip` 和 `trusted_proxies`，由本地管理员编辑。本记录保持原样。
+
+**更新，1.2.1 版。** 设置了 `TIMEVAULT_SSO_KEY` 时，不再从 Redis 读取结果：服务器用只属于 TimeVault 的 key 直接询问单点登录服务（`POST <单点登录主机>/sso/api/result`），因为共用的 Redis 无法让该服务知道是谁读取了结果，也无法只对某一个应用关闭。该服务只交出一次结果，所以流程把它保存在内存中，直到登录结束。本记录的其他内容仍然有效。没有 key 时，仍按这里的描述从 Redis 读取结果。
 
 ## 背景
 

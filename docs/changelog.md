@@ -4,6 +4,25 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.2.1
+
+Single sign-on can ask the company sign-on service itself for the result of a sign-in, with a key that belongs to TimeVault alone, instead of reading it from the shared Redis.
+
+### Added
+
+- **`TIMEVAULT_SSO_KEY`** in `.env`: the key of TimeVault at the sign-on service (version 0.1.3 or later of that service). With it the server asks `POST <sso_host>/sso/api/result` (`internal/ssoclient`); without it nothing changes. The start-up log says whether the service takes the key, and shows only whether a key is set (`sso_key`).
+- A result that the sign-on service gives out only once is kept with the sign-in in memory until the sign-in ends, so that accounts that cannot be read for a moment still do not use up a sign-in.
+
+### Changed
+
+- The log line of a single sign-in whose result cannot be asked for is `single sign-on failed: the result of the sign-on service cannot be asked for`; it named the user directory before.
+- The version number is 1.2.1.
+
+### Upgrading
+
+1. Replace the program, or release it for the automatic update. No migration, and no setting has to change.
+2. To use a key: see [runbook.md](./runbook.md#single-sign-on), step 2. The sign-on service has to be updated first. `check-config` refuses a value that cannot be a key, but does not ask the sign-on service.
+
 ## 1.2.0
 
 The **live part of another server's folders** now works in the pages of any server of a group: the Explorer, the search and the check of a version's content ([ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md), step 2 of 3). The server that a person is on asks the server that owns the folder, through a signed server-to-server API, for that person; the owner applies its own permissions and answers from its own disk, index and repository. Also: display folders may be on a hidden share (`\\server\Programs$\...`), and `timevault.exe` has an icon.
@@ -536,6 +555,25 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.2.1
+
+单点登录可以用只属于 TimeVault 的 key，直接向公司单点登录服务询问登录结果，而不再从共用的 Redis 读取。
+
+### 新增
+
+- **`.env` 中的 `TIMEVAULT_SSO_KEY`**：TimeVault 在单点登录服务中的 key（该服务需要 0.1.3 或更高版本）。有它时，服务器询问 `POST <sso_host>/sso/api/result`（`internal/ssoclient`）；没有时一切不变。启动日志会说明该服务是否接受这个 key，并且只显示是否设置了 key（`sso_key`）。
+- 单点登录服务只交出一次的结果，会随该次登录保存在内存中，直到登录结束，所以账号暂时无法读取时仍不会用掉一次登录。
+
+### 变更
+
+- 无法询问登录结果时，日志行为 `single sign-on failed: the result of the sign-on service cannot be asked for`；以前写的是用户目录。
+- 版本号为 1.2.1。
+
+### 升级
+
+1. 替换程序，或通过自动更新发布。没有迁移，也不需要修改任何设置。
+2. 要使用 key：见 [runbook.md](./runbook.md#单点登录) 第 2 步。必须先更新单点登录服务。`check-config` 会拒绝不可能是 key 的值，但不会询问单点登录服务。
 
 ## 1.2.0
 

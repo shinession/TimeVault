@@ -190,6 +190,8 @@ Not verified in 1.0.1: ReFS, FAT and exFAT volumes, a network share, a volume wi
 
 Not verified in 1.2.0: two servers on separate computers through their real nginx, the company's Redis user directory as the owner's source of the person, a scheduled task with administrator rights as the service, and the pages in a real browser (the tests read the HTML).
 
+**Version 1.2.1.** Single sign-on with a key of TimeVault at the sign-on service. Verified on 2026-12-16: `go vet` and all tests, with a scratch PostgreSQL 18; a test in which the accounts fail after the result was read fails without the code that keeps the result; the client against a running sign-on service 0.1.3 with a Redis 5.0 (the check, the result once, then pending, a wrong key), whose log names `timevault`. Not verified in 1.2.1: a single sign-in from a browser with the key.
+
 **Version 1.1.0.** Several servers can share one database, each in a schema of its own, and show each other's history (step 1 of [ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md), the read-only part). The limits above stand (backups read the live disk, no VSS, no TLS of its own); nothing here says that the program is ready for production. What was and was not checked:
 
 - **Automated checks.** `gofmt -l` lists nothing, `go build ./...` and `go vet ./...` pass, and `go test ./... -count=1` passes over 22 packages with tests. New: `internal/db` (the move of a catalog between schemas: preview, move and back, every refusal, the rights of a role that may not create schemas, the list of objects against the migrations, the read-only pool and its statement timeout), `internal/cluster` (the register, the reports, offline, not reported yet, another read contract, the readers of the other servers, the hiding of their folders, and that the grants of the runbook are enough for every read of the pages and give nothing more), `cmd/timevault-server` (the commands) and `internal/server` (the pages and the API of a group with two schemas of the test database: what each kind of visitor sees on the other server, what is refused with `501`, the states, and a server that is on its own).
@@ -400,6 +402,8 @@ Not verified in 1.1.0: the pages in a real browser (the tests read the HTML; nob
 - **真实程序**（编译出的 `timevault-server` 1.2.0，在一台计算机上对一个临时数据库运行两个进程，各用一个 schema）：按管理员的做法运行了 `cluster keygen`、`migrate`、`cluster register`、`settings set cluster_url` 和 `cluster upgrade`；`cluster list` 显示了两个地址；alpha 上的访客看到了 beta 文件夹在 beta 磁盘上的样子（一个已更改、一个新增、一个受保护的项目），没有看到 beta 的真实文件夹；`GET /api/v1/files?server=beta` 和内容检查都由 beta 回答；beta 的日志显示了签名的调用。
 
 1.2.0 中未验证：两台位于不同计算机、经过各自真实 nginx 的服务器；拥有者以公司的 Redis 用户目录查找所代表的人；以带管理员权限的计划任务运行服务；页面在真实浏览器中的样子（测试读取的是 HTML）。
+
+**1.2.1 版。** 用 TimeVault 在单点登录服务中的 key 进行单点登录。2026-12-16 已验证：`go vet` 和全部测试，使用临时的 PostgreSQL 18；一个在读取结果之后账号读取失败的测试，去掉保存结果的代码后会失败；客户端对正在运行的单点登录服务 0.1.3 和 Redis 5.0（连接检查、结果只给一次、之后为 pending、错误的 key），该服务的日志写明是 `timevault`。1.2.1 中未验证：用 key 从浏览器完成一次单点登录。
 
 **1.1.0 版。** 几台服务器可以共用一个数据库、各用一个 schema，并互相显示对方的历史（[ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md) 的第 1 步，即只读的部分）。上面的限制依然有效（备份读取在线磁盘、没有 VSS、自身不提供 TLS）；这里没有任何内容表明该程序已经可以用于生产。检查了什么、没有检查什么：
 
