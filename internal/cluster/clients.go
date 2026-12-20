@@ -111,7 +111,9 @@ type PCReport struct {
 	// Computer is the name of the computer, when it changed; empty keeps the one that is registered.
 	Computer                                  string
 	RepositoryID, RepositoryRoot, RestoreRoot string
-	UsedBytes                                 int64
+	// UsedBytes replaces the space the client uses; nil keeps it. The host adds what it stores as it stores it
+	// (AddPCUsage), so a report that does not count it again leaves it alone.
+	UsedBytes *int64
 }
 
 // Account is an account that may use a client.
@@ -354,7 +356,7 @@ func (r *Registry) PCHeartbeat(ctx context.Context, name string, rep PCReport) (
 	if err := r.needClients(); err != nil {
 		return false, err
 	}
-	if rep.UsedBytes < 0 {
+	if rep.UsedBytes != nil && *rep.UsedBytes < 0 {
 		return false, errors.New("cluster: the space a client uses cannot be negative")
 	}
 	computer, err := cleanText("name of the computer", rep.Computer, false, 255)
@@ -363,7 +365,7 @@ func (r *Registry) PCHeartbeat(ctx context.Context, name string, rep PCReport) (
 	}
 	tag, err := r.pool.Exec(ctx, `UPDATE `+r.table()+`
 		SET version = $2, contract = $3, computer = coalesce(nullif($4, ''), computer), repository_id = $5, repository_root = $6,
-		    restore_root = $7, used_bytes = $8, last_seen = now()
+		    restore_root = $7, used_bytes = coalesce($8, used_bytes), last_seen = now()
 		WHERE name = $1 AND kind = 'client'`,
 		name, rep.Version, PCContract, computer, rep.RepositoryID, rep.RepositoryRoot, rep.RestoreRoot, rep.UsedBytes)
 	if err != nil {
@@ -644,6 +646,22 @@ func (r *Registry) SetPCStorage(ctx context.Context, name, storage, path string)
 	tag, err := r.pool.Exec(ctx, `UPDATE `+r.table()+` SET storage = $2, storage_path = $3 WHERE name = $1 AND kind = 'client'`, name, storage, path)
 	if err != nil {
 		return fmt.Errorf("cluster: change the storage of the client %s: %w", name, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrUnknownPC
+	}
+	return nil
+}
+
+// AddPCUsage adds delta bytes (negative: takes them away) to the space a client uses, at once and without reading it
+// first, so that the content that two calls store at the same time is counted twice and not once.
+func (r *Registry) AddPCUsage(ctx context.Context, name string, delta int64) error {
+	if err := r.needClients(); err != nil {
+		return err
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE `+r.table()+` SET used_bytes = greatest(used_bytes + $2, 0) WHERE name = $1 AND kind = 'client'`, name, delta)
+	if err != nil {
+		return fmt.Errorf("cluster: count the space of the client %s: %w", name, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrUnknownPC

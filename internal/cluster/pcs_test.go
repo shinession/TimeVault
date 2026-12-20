@@ -20,6 +20,8 @@ var (
 	machineC = cluster.MachineHash("{33333333-3333-3333-3333-333333333333}")
 )
 
+func bytesOf(n int64) *int64 { return &n }
+
 // newHostRegistry is a register of version 3 with one server, alpha, that keeps clients.
 func newHostRegistry(t *testing.T) (*cluster.Registry, string, string, *pgxpool.Pool) {
 	t.Helper()
@@ -166,11 +168,11 @@ func TestAPCIsNotReadAsAServer(t *testing.T) {
 	if ok, err := reg.PCHeartbeat(ctx, "alpha", cluster.PCReport{Version: "1.4.0"}); err != nil || ok {
 		t.Fatalf("a report for a client that names a server = %v, %v; want false", ok, err)
 	}
-	rep := cluster.PCReport{Version: "1.4.0", Computer: "DESKTOP-ANN2", RepositoryID: "r-1", RepositoryRoot: `D:\Clients\desktop-ann`, RestoreRoot: `C:\Restores`, UsedBytes: 12345}
+	rep := cluster.PCReport{Version: "1.4.0", Computer: "DESKTOP-ANN2", RepositoryID: "r-1", RepositoryRoot: `D:\Clients\desktop-ann`, RestoreRoot: `C:\Restores`, UsedBytes: bytesOf(12345)}
 	if ok, err := reg.PCHeartbeat(ctx, pc.Name, rep); err != nil || !ok {
 		t.Fatalf("PCHeartbeat = %v, %v", ok, err)
 	}
-	if _, err := reg.PCHeartbeat(ctx, pc.Name, cluster.PCReport{UsedBytes: -1}); err == nil {
+	if _, err := reg.PCHeartbeat(ctx, pc.Name, cluster.PCReport{UsedBytes: bytesOf(-1)}); err == nil {
 		t.Fatal("a negative space was accepted")
 	}
 	got, err := reg.PC(ctx, pc.Name)
@@ -218,7 +220,7 @@ func TestTheSpaceOfAnAccountIsTheSumOfItsPCs(t *testing.T) {
 
 	one, two := addPC(t, reg, "E100", "one", machineA), addPC(t, reg, "E100", "two", machineB)
 	for pc, used := range map[string]int64{one.Name: 3 << 30, two.Name: 4 << 30} {
-		if ok, err := reg.PCHeartbeat(ctx, pc, cluster.PCReport{Version: "1.4.0", UsedBytes: used}); err != nil || !ok {
+		if ok, err := reg.PCHeartbeat(ctx, pc, cluster.PCReport{Version: "1.4.0", UsedBytes: bytesOf(used)}); err != nil || !ok {
 			t.Fatalf("PCHeartbeat(%s) = %v, %v", pc, ok, err)
 		}
 	}
@@ -231,6 +233,26 @@ func TestTheSpaceOfAnAccountIsTheSumOfItsPCs(t *testing.T) {
 	}
 	if _, err := reg.Account(ctx, "E999"); !errors.Is(err, cluster.ErrNotAllowed) {
 		t.Fatalf("Account of an account that is not allowed = %v, want ErrNotAllowed", err)
+	}
+
+	// The host adds what it stores; a report without a space leaves it as it is, and the space never goes below zero.
+	if err := reg.AddPCUsage(ctx, one.Name, 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := reg.PCHeartbeat(ctx, one.Name, cluster.PCReport{Version: "1.4.1"}); err != nil || !ok {
+		t.Fatalf("PCHeartbeat = %v, %v", ok, err)
+	}
+	if a, err = reg.Account(ctx, "E100"); err != nil || a.UsedBytes != 8<<30 {
+		t.Fatalf("after storing 1 GiB more = %+v, %v; want 8 GiB", a, err)
+	}
+	if err := reg.AddPCUsage(ctx, two.Name, -(10 << 30)); err != nil {
+		t.Fatal(err)
+	}
+	if pc, err := reg.PC(ctx, two.Name); err != nil || pc.UsedBytes != 0 {
+		t.Fatalf("after taking away more than there was = %+v, %v; want 0", pc, err)
+	}
+	if err := reg.AddPCUsage(ctx, "nobody", 1); !errors.Is(err, cluster.ErrUnknownPC) {
+		t.Fatalf("AddPCUsage of no client = %v", err)
 	}
 }
 
@@ -466,7 +488,7 @@ func TestAHostWithTheDocumentedGrantsCanKeepClients(t *testing.T) {
 		t.Fatalf("a new limit as the host: %v", err)
 	}
 	pc := addPC(t, reg, "E100", "DESKTOP-ANN", machineA)
-	if ok, err := reg.PCHeartbeat(ctx, pc.Name, cluster.PCReport{Version: "1.4.0", UsedBytes: 1}); err != nil || !ok {
+	if ok, err := reg.PCHeartbeat(ctx, pc.Name, cluster.PCReport{Version: "1.4.0", UsedBytes: bytesOf(1)}); err != nil || !ok {
 		t.Fatalf("PCHeartbeat as the host = %v, %v", ok, err)
 	}
 	token, err := reg.IssueToken(ctx, pc.Name, "DESKTOP-ANN")

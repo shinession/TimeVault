@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"timevault/internal/catalog"
 	"timevault/internal/clientapi"
+	"timevault/internal/repository"
 )
 
 // Conn is the connection of a computer to its host: the address of the host's pages (such as http://server/tv) and the
@@ -72,14 +74,53 @@ func (c *Conn) post(ctx context.Context, op string, in any) (*http.Response, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		var e clientapi.Error
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		if json.Unmarshal(raw, &e) != nil || e.Key == "" {
-			e = clientapi.Error{Key: clientapi.ErrInternal, Message: strings.TrimSpace(string(raw))}
-		}
-		return nil, &APIError{Status: resp.StatusCode, Key: e.Key, Message: e.Message}
+		return nil, apiError(resp)
 	}
 	return resp, nil
+}
+
+// apiError reads the refusal in an answer that is not 200.
+func apiError(resp *http.Response) error {
+	var e clientapi.Error
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if json.Unmarshal(raw, &e) != nil || e.Key == "" {
+		e = clientapi.Error{Key: clientapi.ErrInternal, Message: strings.TrimSpace(string(raw))}
+	}
+	return &APIError{Status: resp.StatusCode, Key: e.Key, Message: e.Message}
+}
+
+// decode reads a JSON answer.
+func decode(r io.Reader, out any) error { return json.NewDecoder(r).Decode(out) }
+
+// Download reads an object of the computer from the host, from the byte from on (Range), so that a restore of a large file
+// that broke goes on where it stopped. The caller closes the reader.
+func (c *Conn) Download(ctx context.Context, hash repository.Hash, from int64) (io.ReadCloser, error) {
+	body, err := json.Marshal(clientapi.ContentDownloadRequest{Hash: hash.String()})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.Base, "/")+clientapi.Path+clientapi.OpContentDownload, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if from > 0 {
+		req.Header.Set("Range", "bytes="+strconv.FormatInt(from, 10)+"-")
+	}
+	resp, err := c.http().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("client: download %s: %w", hash, err)
+	}
+	want := http.StatusOK
+	if from > 0 {
+		want = http.StatusPartialContent
+	}
+	if resp.StatusCode != want {
+		defer resp.Body.Close()
+		return nil, apiError(resp)
+	}
+	return resp.Body, nil
 }
 
 // Call sends one call of the protocol and decodes the answer into out (nil: the answer is not read).
@@ -93,7 +134,7 @@ func (c *Conn) Call(ctx context.Context, op string, in, out any) error {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := decode(resp.Body, out); err != nil {
 		return fmt.Errorf("client: the answer to %s is not what it should be: %w", op, err)
 	}
 	return nil

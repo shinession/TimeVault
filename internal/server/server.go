@@ -174,13 +174,20 @@ func (s *Server) Handler() http.Handler {
 	return s.withBase(h)
 }
 
-// limitBodies bounds the body of every request to maxFormBytes, but the calls of the catalog of the clients, which carry
-// the changes of a folder at a time, to clientapi.MaxCatalogBody.
+// limitBodies bounds the body of every request to maxFormBytes, but some calls of the clients: the catalog, which carries the
+// changes of a folder at a time, and the content, which carries a file, a piece or the list of the pieces of a file.
 func limitBodies(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		limit := int64(maxFormBytes)
-		if strings.HasPrefix(r.URL.Path, clientapi.Path+"catalog/") {
+		switch p := r.URL.Path; {
+		case strings.HasPrefix(p, clientapi.Path+"catalog/"):
 			limit = clientapi.MaxCatalogBody
+		case p == clientapi.Path+clientapi.OpContentObject:
+			limit = clientapi.ChunkThreshold
+		case p == clientapi.Path+clientapi.OpContentPiece:
+			limit = clientapi.MaxPiece
+		case p == clientapi.Path+clientapi.OpContentList:
+			limit = clientapi.MaxListBody
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)

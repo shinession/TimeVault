@@ -62,7 +62,13 @@ type Options struct {
 	Log  *slog.Logger
 	// Now is the clock of the time limit of the jobs of the clients; nil means time.Now. Only tests set it.
 	Now func() time.Time
+	// MinFree is the free space that the disk of Root keeps: content that would leave less is refused (no_space). Zero
+	// means DefaultMinFree.
+	MinFree uint64
 }
+
+// DefaultMinFree is the free space that the disk of the clients keeps unless Options.MinFree says otherwise.
+const DefaultMinFree = 1 << 30
 
 // Host keeps the clients.
 type Host struct {
@@ -92,6 +98,11 @@ type Host struct {
 	gates  map[string]*backup.Gate
 
 	now func() time.Time
+
+	// repos are the repositories of the clients whose content is on this server, by name (content.go).
+	reposMu sync.Mutex
+	repos   map[string]*repository.Store
+	minFree uint64
 }
 
 // clientConns is the size of the pool of one client: a client runs one job at a time, whose source lock holds one
@@ -123,8 +134,13 @@ func New(o Options) (*Host, error) {
 	if now == nil {
 		now = time.Now
 	}
+	minFree := o.MinFree
+	if minFree == 0 {
+		minFree = DefaultMinFree
+	}
 	return &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, now: now, pools: map[string]*pgxpool.Pool{},
-		recovered: map[string]bool{}, active: map[string]*running{}, gates: map[string]*backup.Gate{}}, nil
+		recovered: map[string]bool{}, active: map[string]*running{}, gates: map[string]*backup.Gate{},
+		repos: map[string]*repository.Store{}, minFree: minFree}, nil
 }
 
 // Close ends the jobs that the clients run now, as failed, and closes the pools on the schemas of the clients.
@@ -357,7 +373,7 @@ func (h *Host) switchOff(ctx context.Context, pc cluster.PC) (int64, error) {
 
 // report records in the register that the client is there, with what it says about itself.
 func (h *Host) report(ctx context.Context, pc cluster.PC, version, computer, restoreRoot string) error {
-	rep := cluster.PCReport{Version: version, Computer: computer, RestoreRoot: restoreRoot, UsedBytes: pc.UsedBytes,
+	rep := cluster.PCReport{Version: version, Computer: computer, RestoreRoot: restoreRoot,
 		RepositoryID: pc.RepositoryID, RepositoryRoot: pc.RepositoryRoot}
 	switch {
 	case pc.Storage == cluster.StorageServer && (pc.RepositoryID == "" || pc.RepositoryRoot != h.repositoryDir(pc)):

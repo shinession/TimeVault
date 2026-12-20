@@ -50,7 +50,81 @@ const (
 	OpCatalogCommit   = "catalog/commit"   // commits the recovery point (Stats, Manifest)
 	OpCatalogFail     = "catalog/fail"     // marks the recovery point failed or aborted (State, Reason)
 	OpCatalogDiscard  = "catalog/discard"  // removes the recovery point, which found nothing to record
+
+	// The content of a client whose content is on its host, for the backup engine on the computer while it runs a job, and
+	// for a restore. Hashes are SHA-256 in lower-case hex. object, piece and list take the bytes themselves as
+	// application/octet-stream, with job and hash in the query string; the others take JSON.
+	OpContentMissing  = "content/missing"  // which objects and pieces the host does not have: ContentMissingRequest
+	OpContentObject   = "content/object"   // a whole file smaller than ChunkThreshold: ContentPutAnswer
+	OpContentPiece    = "content/piece"    // a piece of a larger file: ContentPutAnswer
+	OpContentList     = "content/list"     // the list of the pieces of a larger file, as the repository encodes it: ContentPutAnswer
+	OpContentStat     = "content/stat"     // the sizes of the objects the host has whole: ContentStatRequest
+	OpContentBarrier  = "content/barrier"  // makes what was stored for the job durable: JobContentRequest
+	OpContentHealth   = "content/health"   // whether the host can take content now: JobContentRequest, ContentHealthAnswer
+	OpContentDownload = "content/download" // the bytes of an object, with Range: ContentDownloadRequest
 )
+
+// Limits of the content. A file of ChunkThreshold bytes and more is sent in pieces of at most MaxPiece bytes, then its list.
+const (
+	ChunkThreshold = 8 << 20
+	MaxPiece       = 4 << 20
+	// MaxContentList is the most hashes in one content/missing or content/stat.
+	MaxContentList = 10000
+	// MaxListBody bounds the body of content/list: a list of about 4 TiB of content.
+	MaxListBody = 160 << 20
+)
+
+// ContentPieceRef is a piece of a file: its hash and its size.
+type ContentPieceRef struct {
+	Hash string `json:"hash"`
+	Size int64  `json:"size"`
+}
+
+// ContentMissingRequest asks which objects and pieces the host does not have.
+type ContentMissingRequest struct {
+	Job     int64             `json:"job"`
+	Objects []string          `json:"objects,omitempty"`
+	Pieces  []ContentPieceRef `json:"pieces,omitempty"`
+}
+
+// ContentMissingAnswer lists what the host does not have; the computer sends that.
+type ContentMissingAnswer struct {
+	Objects []string `json:"objects"`
+	Pieces  []string `json:"pieces"`
+}
+
+// ContentPutAnswer says whether the content was new.
+type ContentPutAnswer struct {
+	Created bool `json:"created"`
+}
+
+// ContentStatRequest asks for the sizes of objects.
+type ContentStatRequest struct {
+	Job     int64    `json:"job"`
+	Objects []string `json:"objects"`
+}
+
+// ContentStatAnswer has the size of each object that the host has with all of its pieces; the others are not in it.
+type ContentStatAnswer struct {
+	Sizes map[string]int64 `json:"sizes"`
+}
+
+// JobContentRequest names the job of a call of the content.
+type JobContentRequest struct {
+	Job int64 `json:"job"`
+}
+
+// ContentHealthAnswer says whether the host can take content; Detail says why not.
+type ContentHealthAnswer struct {
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// ContentDownloadRequest asks for the bytes of an object of the computer. The answer takes a Range header, so that a broken
+// restore of a large file goes on where it stopped.
+type ContentDownloadRequest struct {
+	Hash string `json:"hash"`
+}
 
 // MaxCatalogBody bounds the body of a call of the catalog; the other calls have the 1 MiB of every request. A folder with
 // more changes than MaxApplyChanges is sent in several calls of catalog/apply.
@@ -336,6 +410,14 @@ const (
 	// ErrJobNotRunning: the host does not run that job for the computer any more (it ended, it was not reported for too
 	// long, or the host restarted): stop it.
 	ErrJobNotRunning = "job_not_running"
+	// ErrQuota (507): the account has used its space.
+	ErrQuota = "quota"
+	// ErrNoSpace (507): the disk of the host has too little free space.
+	ErrNoSpace = "no_space"
+	// ErrNotOnHost: the content of the computer is in its own shared folder.
+	ErrNotOnHost = "not_on_host"
+	// ErrMissing: content that the call relies on is not on the host (a piece of a list, or what is to be downloaded).
+	ErrMissing = "missing"
 	// ErrInternal: the host failed; its log has the details.
 	ErrInternal = "internal"
 )

@@ -1,10 +1,14 @@
 package server_test
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,29 +26,32 @@ import (
 	"timevault/internal/repository"
 )
 
-// computer is a client of userID as the program on the computer will be: its connection to the host, a folder of the
-// computer that it backs up, and the content of its backups in its own shared folder (here a folder of the test), so that
-// the host keeps its catalog only.
+// computer is a client of userID as the program on the computer will be: its connection to the host and a folder of the
+// computer that it backs up. With repo the content of its backups is in its own shared folder (here a folder of the test),
+// so that the host keeps its catalog only; without, the content goes to the host (client.Repository).
 type computer struct {
 	h      *hostHarness
 	conn   *client.Conn
+	name   string
 	dir    string
 	source int64
 	repo   *repository.Store
 	pool   *pgxpool.Pool
 }
 
-func newComputer(t *testing.T, h *hostHarness) *computer {
+func newComputer(t *testing.T, h *hostHarness, ownFolder bool) *computer {
 	t.Helper()
 	in := h.signInClient("PC")
-	c := &computer{h: h, conn: &client.Conn{Base: h.srv.URL, Token: in.Token}, dir: filepath.Join(t.TempDir(), "Documents")}
+	c := &computer{h: h, conn: &client.Conn{Base: h.srv.URL, Token: in.Token}, name: in.Client, dir: filepath.Join(t.TempDir(), "Documents")}
 	ctx := context.Background()
-	if err := c.conn.Call(ctx, clientapi.OpSetup, clientapi.SetupRequest{Storage: clientapi.StorageFolder, StoragePath: `\\nas\backup\alice`}, nil); err != nil {
-		t.Fatal(err)
-	}
 	var err error
-	if c.repo, err = repository.OpenWith(filepath.Join(t.TempDir(), "nas"), repository.Options{Chunked: true}); err != nil {
-		t.Fatal(err)
+	if ownFolder {
+		if err := c.conn.Call(ctx, clientapi.OpSetup, clientapi.SetupRequest{Storage: clientapi.StorageFolder, StoragePath: `\\nas\backup\alice`}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if c.repo, err = repository.OpenWith(filepath.Join(t.TempDir(), "nas"), repository.Options{Chunked: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c.write(t, "a.txt", "alpha")
 	c.write(t, "docs/b.txt", "bravo")
@@ -85,7 +92,12 @@ func (c *computer) backup(t *testing.T, scheduled bool) (catalog.Point, error) {
 	if err := c.conn.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: started.Job.ID}, &claim); err != nil {
 		t.Fatal(err)
 	}
-	eng := backup.New(backup.Config{Catalog: client.NewCatalog(c.conn, claim.Job.ID, claim.Source.ID), Repository: c.repo, Protected: []string{c.repo.Root()}})
+	var repo backup.Repository = client.NewRepository(c.conn, claim.Job.ID)
+	var protected []string
+	if c.repo != nil {
+		repo, protected = c.repo, []string{c.repo.Root()}
+	}
+	eng := backup.New(backup.Config{Catalog: client.NewCatalog(c.conn, claim.Job.ID, claim.Source.ID), Repository: repo, Protected: protected})
 	rep := client.NewJobReporter(c.conn, claim.Job.ID, 0)
 	p, runErr := eng.Run(ctx, claim.Source.ID, backup.RunOptions{SkipUnchanged: claim.Job.Scheduled}, rep)
 	if err := rep.Flush(ctx); err != nil {
@@ -111,7 +123,7 @@ func (c *computer) resolve(t *testing.T, seq int, rel string) (catalog.Entry, er
 
 func TestTheEngineOfAComputerBacksUpThroughTheCatalogOfItsHost(t *testing.T) {
 	h := newHostHarness(t)
-	c := newComputer(t, h)
+	c := newComputer(t, h, true)
 	ctx := context.Background()
 
 	first, err := c.backup(t, false)
@@ -169,7 +181,7 @@ func TestTheEngineOfAComputerBacksUpThroughTheCatalogOfItsHost(t *testing.T) {
 
 func TestTheCatalogOfAComputerOnlyAnswersForTheJobItRuns(t *testing.T) {
 	h := newHostHarness(t)
-	c := newComputer(t, h)
+	c := newComputer(t, h, true)
 	ctx := context.Background()
 	if _, err := c.backup(t, false); err != nil {
 		t.Fatal(err)
@@ -263,5 +275,86 @@ func TestTheCatalogOfAComputerOnlyAnswersForTheJobItRuns(t *testing.T) {
 	e = clientapi.Error{}
 	if status := h.call(clientapi.OpSync, clientapi.SyncRequest{Version: strings.Repeat("x", 2<<20)}, c.conn.Token, &e); status != http.StatusBadRequest || e.Key != clientapi.ErrInvalidRequest {
 		t.Fatalf("a sync above 1 MiB = %d %+v, want it refused unread", status, e)
+	}
+}
+
+func TestTheEngineOfAComputerStoresItsContentOnTheHost(t *testing.T) {
+	h := newHostHarness(t)
+	c := newComputer(t, h, false)
+	ctx := context.Background()
+	video := make([]byte, 9<<20)
+	if _, err := rand.Read(video); err != nil {
+		t.Fatal(err)
+	}
+	c.write(t, "video.bin", string(video))
+
+	first, err := c.backup(t, false)
+	if err != nil {
+		t.Fatalf("the first backup: %v", err)
+	}
+	if first.FileCount != 4 || first.NewObjectCount != 4 {
+		t.Fatalf("the first recovery point = %+v", first)
+	}
+	// The content is in the repository of the client on the host: the large file in pieces.
+	stored, err := repository.Open(filepath.Join(h.host.Root(), c.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1 := repository.Hash(sha256.Sum256(video))
+	if size, err := stored.Check(v1); err != nil || size != int64(len(video)) {
+		t.Fatalf("the large file on the host = %d, %v", size, err)
+	}
+	if _, err := stored.ReadList(v1); err != nil {
+		t.Fatalf("the large file is not stored in pieces: %v", err)
+	}
+	pc, err := h.reg.PC(ctx, c.name)
+	if err != nil || pc.UsedBytes < int64(len(video)) {
+		t.Fatalf("the space of the client = %d, %v; want at least the large file", pc.UsedBytes, err)
+	}
+
+	// A few bytes in the middle of the large file change: only the pieces around them are sent.
+	copy(video[5<<20:], "a few new bytes")
+	c.write(t, "video.bin", string(video))
+	second, err := c.backup(t, false)
+	if err != nil {
+		t.Fatalf("the second backup: %v", err)
+	}
+	if second.ModifiedCount != 1 || second.NewObjectBytes == 0 || second.NewObjectBytes > 6<<20 {
+		t.Fatalf("the second recovery point = %+v; want only the changed pieces sent", second)
+	}
+
+	// The computer reads its content back for a restore, also from the middle (a restore that goes on where it broke).
+	v2 := repository.Hash(sha256.Sum256(video))
+	rd, err := c.conn.Download(ctx, v2, 5<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rd)
+	rd.Close()
+	if err != nil || !bytes.Equal(got, video[5<<20:]) {
+		t.Fatalf("the download from the middle: %d bytes, %v", len(got), err)
+	}
+	var e clientapi.Error
+	if status := h.call(clientapi.OpContentDownload, clientapi.ContentDownloadRequest{Hash: repository.Hash{9}.String()}, c.conn.Token, &e); status != http.StatusNotFound || e.Key != clientapi.ErrMissing {
+		t.Fatalf("the download of content that is not there = %d %+v", status, e)
+	}
+
+	// Beyond the limit of the account the backup fails, and says why.
+	if _, err := h.reg.AllowAccount(ctx, userID, "", pc.UsedBytes+(2<<20), "test"); err != nil {
+		t.Fatal(err)
+	}
+	more := make([]byte, 3<<20)
+	if _, err := rand.Read(more); err != nil {
+		t.Fatal(err)
+	}
+	c.write(t, "more.bin", string(more))
+	_, err = c.backup(t, false)
+	var api *client.APIError
+	if !errors.As(err, &api) || api.Status != http.StatusInsufficientStorage || api.Key != clientapi.ErrQuota {
+		t.Fatalf("a backup beyond the limit = %v, want 507 quota", err)
+	}
+	var state, reason string
+	if err := c.pool.QueryRow(ctx, `SELECT state, error FROM jobs ORDER BY id DESC LIMIT 1`).Scan(&state, &reason); err != nil || state != "failed" || !strings.Contains(reason, "quota") {
+		t.Fatalf("the job of that backup = %s %q, %v", state, reason, err)
 	}
 }

@@ -29,8 +29,9 @@ import (
 // keeps its clients below a folder of the test, and the account userID may use a client.
 type hostHarness struct {
 	*harness
-	reg *cluster.Registry
-	tag string
+	reg  *cluster.Registry
+	tag  string
+	host *host.Host
 }
 
 func newHostHarness(t *testing.T) *hostHarness {
@@ -82,6 +83,7 @@ func newHostHarness(t *testing.T) *hostHarness {
 		t.Cleanup(keeper.Close)
 	}
 	hh.harness = newHarnessOpts(t, tune, func(o *server.Options) { o.Group, o.Host = members, keeper })
+	hh.host = keeper
 	if err := hh.reg.Detect(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"timevault/internal/audit"
 	"timevault/internal/auth"
@@ -17,6 +19,7 @@ import (
 	"timevault/internal/cluster"
 	"timevault/internal/host"
 	"timevault/internal/jobs"
+	"timevault/internal/repository"
 )
 
 // The calls of the clients on people's computers (internal/clientapi, docs/client-plan.md 3.4). The client is a program,
@@ -26,11 +29,17 @@ import (
 
 // handleClientAPI answers one operation of the protocol of the clients.
 func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		clientError(w, http.StatusUnsupportedMediaType, clientapi.ErrInvalidRequest, "the body must be sent as application/json")
+	op := r.PathValue("op")
+	// The content itself is sent as bytes; everything else as JSON. Neither is a type that a web page may send to another
+	// site without the browser asking first.
+	want := "application/json"
+	if uploadOps[op] {
+		want = "application/octet-stream"
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != want {
+		clientError(w, http.StatusUnsupportedMediaType, clientapi.ErrInvalidRequest, "the body must be sent as "+want)
 		return
 	}
-	op := r.PathValue("op")
 	if op == clientapi.OpHello {
 		s.clientHello(w)
 		return
@@ -64,6 +73,16 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientJobFinish(w, r)
 	case clientapi.OpCatalogWalk:
 		s.clientCatalogWalk(w, r)
+	case clientapi.OpContentObject, clientapi.OpContentPiece, clientapi.OpContentList:
+		s.clientContentPut(w, r, op)
+	case clientapi.OpContentMissing:
+		s.clientContentMissing(w, r)
+	case clientapi.OpContentStat:
+		s.clientContentStat(w, r)
+	case clientapi.OpContentBarrier, clientapi.OpContentHealth:
+		s.clientContentJob(w, r, op)
+	case clientapi.OpContentDownload:
+		s.clientContentDownload(w, r)
 	case clientapi.OpCatalogSource, clientapi.OpCatalogLatest, clientapi.OpCatalogPoint, clientapi.OpCatalogRoot, clientapi.OpCatalogChildren,
 		clientapi.OpCatalogBegin, clientapi.OpCatalogApply, clientapi.OpCatalogCommit, clientapi.OpCatalogFail, clientapi.OpCatalogDiscard:
 		s.clientCatalog(w, r, op)
@@ -134,6 +153,14 @@ func clientRefusal(err error) (status int, key, message string, ok bool) {
 		return http.StatusConflict, clientapi.ErrJobNotRunning, "the job does not run for this computer any more: stop it", true
 	case errors.Is(err, catalog.ErrNotFound):
 		return http.StatusNotFound, clientapi.ErrNotFound, "that is not in the catalog of this computer", true
+	case errors.Is(err, host.ErrQuota):
+		return http.StatusInsufficientStorage, clientapi.ErrQuota, "this account has used its space: an administrator can give it more", true
+	case errors.Is(err, host.ErrNoSpace):
+		return http.StatusInsufficientStorage, clientapi.ErrNoSpace, "the disk of the server has too little free space", true
+	case errors.Is(err, host.ErrNotOnHost):
+		return http.StatusConflict, clientapi.ErrNotOnHost, "the content of this computer is in its own shared folder", true
+	case errors.Is(err, host.ErrMissing):
+		return http.StatusNotFound, clientapi.ErrMissing, strings.TrimPrefix(err.Error(), "host: "), true
 	}
 	return 0, "", "", false
 }
@@ -483,4 +510,177 @@ func (s *Server) clientCatalogWalk(w http.ResponseWriter, r *http.Request) {
 	if err := buf.Flush(); err != nil {
 		s.log.Debug("the walk of a catalog could not be sent to the client", "error", err)
 	}
+}
+
+// uploadOps are the calls whose body is the content itself.
+var uploadOps = map[string]bool{clientapi.OpContentObject: true, clientapi.OpContentPiece: true, clientapi.OpContentList: true}
+
+// uploadTime is how long the body of an upload may take: longer than the minute of the other requests, for a list of a
+// very large file over a slow line.
+const uploadTime = 10 * time.Minute
+
+// hashes parses hashes in hex.
+func hashes(in []string) ([]repository.Hash, error) {
+	if len(in) > clientapi.MaxContentList {
+		return nil, fmt.Errorf("%w: at most %d hashes in one call", host.ErrInvalid, clientapi.MaxContentList)
+	}
+	out := make([]repository.Hash, len(in))
+	for i, h := range in {
+		var err error
+		if out[i], err = repository.ParseHash(h); err != nil {
+			return nil, fmt.Errorf("%w: %v", host.ErrInvalid, err)
+		}
+	}
+	return out, nil
+}
+
+func hexes(in []repository.Hash) []string {
+	out := make([]string, len(in))
+	for i, h := range in {
+		out[i] = h.String()
+	}
+	return out
+}
+
+// clientContentPut stores an object, a piece or a list whose bytes are the body; job and hash are in the query string.
+func (s *Server) clientContentPut(w http.ResponseWriter, r *http.Request, op string) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadTime))
+	q := r.URL.Query()
+	job, err := strconv.ParseInt(q.Get("job"), 10, 64)
+	if err != nil {
+		clientError(w, http.StatusBadRequest, clientapi.ErrInvalidRequest, "the query string names the job (job=)")
+		return
+	}
+	hash, err := repository.ParseHash(q.Get("hash"))
+	if err != nil {
+		clientError(w, http.StatusBadRequest, clientapi.ErrInvalidRequest, "the query string names the hash of the content (hash=)")
+		return
+	}
+	put := s.opts.Host.PutObject
+	switch op {
+	case clientapi.OpContentPiece:
+		put = s.opts.Host.PutPiece
+	case clientapi.OpContentList:
+		put = s.opts.Host.PutList
+	}
+	created, err := put(r.Context(), bearer(r), job, hash, r.Body)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientapi.ContentPutAnswer{Created: created})
+}
+
+// clientContentMissing says which objects and pieces the host does not have.
+func (s *Server) clientContentMissing(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.ContentMissingRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	objects, err := hashes(in.Objects)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	if len(in.Pieces) > clientapi.MaxContentList {
+		s.clientFailed(w, r, fmt.Errorf("%w: at most %d pieces in one call", host.ErrInvalid, clientapi.MaxContentList))
+		return
+	}
+	pieces := make([]host.Piece, len(in.Pieces))
+	for i, p := range in.Pieces {
+		h, err := repository.ParseHash(p.Hash)
+		if err != nil || p.Size <= 0 || p.Size > clientapi.MaxPiece {
+			s.clientFailed(w, r, fmt.Errorf("%w: a piece is a hash and a size of 1 to %d bytes", host.ErrInvalid, clientapi.MaxPiece))
+			return
+		}
+		pieces[i] = host.Piece{Hash: h, Size: p.Size}
+	}
+	mo, mp, err := s.opts.Host.Missing(r.Context(), bearer(r), in.Job, objects, pieces)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientapi.ContentMissingAnswer{Objects: hexes(mo), Pieces: hexes(mp)})
+}
+
+// clientContentStat says the sizes of the objects that the host has.
+func (s *Server) clientContentStat(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.ContentStatRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	objects, err := hashes(in.Objects)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	sizes, err := s.opts.Host.Stat(r.Context(), bearer(r), in.Job, objects)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	out := clientapi.ContentStatAnswer{Sizes: make(map[string]int64, len(sizes))}
+	for h, size := range sizes {
+		out.Sizes[h.String()] = size
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// clientContentJob makes the content of the job durable (barrier) or says whether the host can take content (health).
+func (s *Server) clientContentJob(w http.ResponseWriter, r *http.Request, op string) {
+	var in clientapi.JobContentRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	if op == clientapi.OpContentBarrier {
+		if err := s.opts.Host.Barrier(r.Context(), bearer(r), in.Job); err != nil {
+			s.clientFailed(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct{}{})
+		return
+	}
+	health, err := s.opts.Host.ContentHealth(r.Context(), bearer(r), in.Job)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientapi.ContentHealthAnswer{OK: health.OK, Detail: health.Detail})
+}
+
+// clientContentDownload sends the bytes of an object of the computer, with Range. The write deadline of the server is moved
+// on with every write, so that a large file is not cut off after the minutes that every answer has, while a computer that
+// stops reading still lets the connection go.
+func (s *Server) clientContentDownload(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.ContentDownloadRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	hash, err := repository.ParseHash(in.Hash)
+	if err != nil {
+		s.clientFailed(w, r, fmt.Errorf("%w: %v", host.ErrInvalid, err))
+		return
+	}
+	f, _, err := s.opts.Host.Open(r.Context(), bearer(r), hash)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(&deadlineWriter{ResponseWriter: w, rc: http.NewResponseController(w)}, r, "", time.Time{}, f)
+}
+
+// deadlineWriter moves the write deadline on before every write.
+type deadlineWriter struct {
+	http.ResponseWriter
+	rc *http.ResponseController
+}
+
+// downloadStall is how long a download may wait for the computer to read on.
+const downloadStall = 2 * time.Minute
+
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	_ = d.rc.SetWriteDeadline(time.Now().Add(downloadStall))
+	return d.ResponseWriter.Write(p)
 }
