@@ -222,11 +222,14 @@ type SourceRequest struct {
 }
 
 // SourceUpdateRequest changes a folder (sources/update): all of its settings are sent, as in SourceRequest, with whether
-// it is on. The folder itself can change only before its first backup; a limit cannot be lowered yet.
+// it is on. The folder itself can change only before its first backup. A lower limit (a lower number, or a limit on a
+// folder that had none) deletes the backups beyond it, so it needs ConfirmPrune (limit_lowered otherwise); they are deleted
+// right after.
 type SourceUpdateRequest struct {
 	ID int64 `json:"id"`
 	SourceRequest
-	Enabled bool `json:"enabled"`
+	Enabled      bool `json:"enabled"`
+	ConfirmPrune bool `json:"confirm_prune,omitempty"`
 }
 
 // HelloAnswer says who the host is. It needs no sign-in.
@@ -398,7 +401,7 @@ const (
 	ErrNotFound = "not_found"
 	// ErrStorageFixed: the client has backups already, so where its content is cannot change.
 	ErrStorageFixed = "storage_fixed"
-	// ErrLimitLowered: a limit of versions or days cannot be lowered yet.
+	// ErrLimitLowered: a lower limit of versions or days deletes backups, and the change did not confirm it (confirm_prune).
 	ErrLimitLowered = "limit_lowered"
 	// ErrBusy: a backup of the folder runs, the computer runs another job, or the repository is being cleaned up; try
 	// again with the next sync.

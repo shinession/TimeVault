@@ -103,6 +103,11 @@ type Host struct {
 	reposMu sync.Mutex
 	repos   map[string]*repository.Store
 	minFree uint64
+
+	// bg is the work in the background (maintain.go); bgCtx ends when the host closes.
+	bg       sync.WaitGroup
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
 }
 
 // clientConns is the size of the pool of one client: a client runs one job at a time, whose source lock holds one
@@ -138,13 +143,18 @@ func New(o Options) (*Host, error) {
 	if minFree == 0 {
 		minFree = DefaultMinFree
 	}
-	return &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, now: now, pools: map[string]*pgxpool.Pool{},
+	h := &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, now: now, pools: map[string]*pgxpool.Pool{},
 		recovered: map[string]bool{}, active: map[string]*running{}, gates: map[string]*backup.Gate{},
-		repos: map[string]*repository.Store{}, minFree: minFree}, nil
+		repos: map[string]*repository.Store{}, minFree: minFree}
+	h.bgCtx, h.bgCancel = context.WithCancel(context.Background())
+	return h, nil
 }
 
-// Close ends the jobs that the clients run now, as failed, and closes the pools on the schemas of the clients.
+// Close stops the work in the background, ends the jobs that the clients run now, as failed, and closes the pools on the
+// schemas of the clients.
 func (h *Host) Close() {
+	h.bgCancel()
+	h.bg.Wait()
 	h.endAll(context.Background(), "the server that keeps this computer stopped while the job ran")
 	h.poolsMu.Lock()
 	defer h.poolsMu.Unlock()

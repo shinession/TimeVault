@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -356,5 +357,51 @@ func TestTheEngineOfAComputerStoresItsContentOnTheHost(t *testing.T) {
 	var state, reason string
 	if err := c.pool.QueryRow(ctx, `SELECT state, error FROM jobs ORDER BY id DESC LIMIT 1`).Scan(&state, &reason); err != nil || state != "failed" || !strings.Contains(reason, "quota") {
 		t.Fatalf("the job of that backup = %s %q, %v", state, reason, err)
+	}
+}
+
+func TestTheHostDeletesTheOldVersionsAfterABackupOfAComputer(t *testing.T) {
+	h := newHostHarness(t)
+	c := newComputer(t, h, false)
+	ctx := context.Background()
+	one := 1
+	keepOne := clientapi.SourceUpdateRequest{ID: c.source, SourceRequest: clientapi.SourceRequest{Name: "Documents", RootPath: c.dir, MaxVersions: &one}, Enabled: true}
+	var e clientapi.Error
+	if status := h.call(clientapi.OpSourceUpdate, keepOne, c.conn.Token, &e); status != http.StatusConflict || e.Key != clientapi.ErrLimitLowered {
+		t.Fatalf("a limit on a folder that had none, unconfirmed = %d %+v", status, e)
+	}
+	keepOne.ConfirmPrune = true
+	if err := c.conn.Call(ctx, clientapi.OpSourceUpdate, keepOne, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.backup(t, false); err != nil {
+		t.Fatal(err)
+	}
+	c.write(t, "a.txt", "alpha, second")
+	if _, err := c.backup(t, false); err != nil {
+		t.Fatal(err)
+	}
+
+	var versions int
+	if err := c.pool.QueryRow(ctx, `SELECT count(*) FROM node_versions v JOIN nodes n ON n.id = v.node_id WHERE n.name = 'a.txt'`).Scan(&versions); err != nil || versions != 1 {
+		t.Fatalf("a.txt has %d versions after its backup, %v; want the limit of 1", versions, err)
+	}
+	stored, err := repository.Open(filepath.Join(h.host.Root(), c.name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := repository.Hash(sha256.Sum256([]byte("alpha")))
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if _, err := stored.Stat(old); errors.Is(err, repository.ErrMissing) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the content of the version that went is still on the host")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := stored.Stat(repository.Hash(sha256.Sum256([]byte("alpha, second")))); err != nil {
+		t.Fatalf("the content of the version that stays: %v", err)
 	}
 }

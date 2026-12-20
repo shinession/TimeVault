@@ -18,9 +18,9 @@ var (
 	ErrStorageFixed = errors.New("host: the content of this computer is stored already, so its place cannot change")
 	// ErrNoSuchSource: the client has no folder with that number.
 	ErrNoSuchSource = errors.New("host: this computer has no such folder")
-	// ErrLimitLowered: lowering the versions kept or the days deleted files are kept needs the deletion of what is kept
-	// beyond the new limit, which the host is to do with the prune of the clients (the daily maintenance); that is not built yet.
-	ErrLimitLowered = errors.New("host: a limit of versions or days cannot be lowered yet")
+	// ErrLimitLowered: lowering the versions kept or the days deleted files are kept deletes what is kept beyond the new
+	// limit, so the change has to say that it is meant (SourceRequest.ConfirmPrune), as on a server.
+	ErrLimitLowered = errors.New("host: a lower limit of versions or days deletes the backups beyond it; confirm it")
 )
 
 // recorder writes the audit trail of a client, in its own schema: what happens to the folders of a person's computer is
@@ -128,6 +128,8 @@ type SourceRequest struct {
 	Name, RootPath                            string
 	Excludes                                  []string
 	ScheduleMinutes, MaxVersions, KeepDeleted *int
+	// ConfirmPrune says, on a change, that deleting what a lower limit no longer keeps is meant.
+	ConfirmPrune bool
 }
 
 func (r SourceRequest) backup() backup.SourceRequest {
@@ -166,8 +168,8 @@ func (h *Host) AddSource(ctx context.Context, token string, req SourceRequest) (
 }
 
 // UpdateSource changes a folder of the client of a sign-in: its name, its folder (only before its first backup), its
-// exclude patterns, its schedule, whether it is on, and a limit that is raised. Lowering a limit is refused for now
-// (ErrLimitLowered).
+// exclude patterns, its schedule, its limits and whether it is on. A lower limit (a lower number, or a limit on a folder
+// that had none) needs ConfirmPrune (ErrLimitLowered); what it no longer keeps is deleted right after, in the background.
 func (h *Host) UpdateSource(ctx context.Context, token string, id int64, req SourceRequest, enabled bool) (catalog.Source, error) {
 	pc, err := h.Client(ctx, token)
 	if err != nil {
@@ -193,7 +195,8 @@ func (h *Host) UpdateSource(ctx context.Context, token string, id int64, req Sou
 	if err != nil {
 		return catalog.Source{}, err
 	}
-	if lowered(cur.MaxVersions, ns.MaxVersions) || lowered(cur.KeepDeletedDays, ns.KeepDeletedDays) {
+	lower := lowered(cur.MaxVersions, ns.MaxVersions) || lowered(cur.KeepDeletedDays, ns.KeepDeletedDays)
+	if lower && !req.ConfirmPrune {
 		return catalog.Source{}, ErrLimitLowered
 	}
 	if catalog.RootKey(ns.RootPath) != catalog.RootKey(cur.RootPath) {
@@ -223,6 +226,11 @@ func (h *Host) UpdateSource(ctx context.Context, token string, id int64, req Sou
 	detail["enabled"] = src.Enabled
 	_ = audit.New(pool, h.log).Record(ctx, audit.Event{Actor: pc.Owner, Action: audit.ActionSourceUpdate, TargetType: "source",
 		TargetID: fmt.Sprint(id), SourceID: &id, Detail: detail})
+	if lower {
+		// A lower limit takes effect at once, not only with the next backup; a backup that runs now leaves it to the
+		// maintenance.
+		h.maintainSoon(pc, id)
+	}
 	return src, nil
 }
 

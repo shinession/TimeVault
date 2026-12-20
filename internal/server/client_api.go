@@ -138,7 +138,7 @@ func clientRefusal(err error) (status int, key, message string, ok bool) {
 	case errors.Is(err, host.ErrStorageFixed):
 		return http.StatusConflict, clientapi.ErrStorageFixed, "the content of this computer is stored already, so its place cannot change", true
 	case errors.Is(err, host.ErrLimitLowered):
-		return http.StatusConflict, clientapi.ErrLimitLowered, "a limit of versions or days cannot be lowered yet", true
+		return http.StatusConflict, clientapi.ErrLimitLowered, "a lower limit of versions or days deletes the backups beyond it: confirm it (confirm_prune)", true
 	case errors.Is(err, catalog.ErrBusy):
 		return http.StatusConflict, clientapi.ErrBusy, "a backup of this folder runs: try again when it has ended", true
 	case errors.Is(err, host.ErrBusy):
@@ -375,7 +375,9 @@ func (s *Server) clientSourceUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decodeClient(w, r, &in) {
 		return
 	}
-	src, err := s.opts.Host.UpdateSource(r.Context(), bearer(r), in.ID, hostSource(in.SourceRequest), in.Enabled)
+	req := hostSource(in.SourceRequest)
+	req.ConfirmPrune = in.ConfirmPrune
+	src, err := s.opts.Host.UpdateSource(r.Context(), bearer(r), in.ID, req, in.Enabled)
 	if err != nil {
 		s.clientFailed(w, r, err)
 		return

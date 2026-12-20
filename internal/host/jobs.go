@@ -398,6 +398,8 @@ func (h *Host) end(ctx context.Context, r *running, state, reason string, point 
 	// No read of the catalog starts any more, and the ones that run are waited for before the lock is given back.
 	r.done = true
 	r.ops.Wait()
+	// sweepAfter: the limit of the folder deleted versions, so their content can go, once the gate is given back.
+	sweepAfter := false
 	defer func() {
 		if r.gate != nil {
 			r.gate.Leave()
@@ -408,6 +410,9 @@ func (h *Host) end(ctx context.Context, r *running, state, reason string, point 
 			delete(h.active, r.pc.Name)
 		}
 		h.jobsMu.Unlock()
+		if sweepAfter && r.pc.Storage == cluster.StorageServer {
+			h.maintainSoon(r.pc, r.src.ID)
+		}
 	}()
 	cat := catalog.NewStore(r.pool)
 	took := max(h.now().Sub(r.started), time.Nanosecond)
@@ -468,6 +473,21 @@ func (h *Host) end(ctx context.Context, r *running, state, reason string, point 
 			"deleted": point.DeletedCount, "skipped": point.SkippedCount, "bytes": point.TotalBytes, "new_bytes": point.NewObjectBytes,
 			"new_objects": point.NewObjectCount, "client": r.pc.Name}})
 	h.log.Info("a client finished a backup", "client", r.pc.Name, "job", r.job.ID, "point", point.ID)
+
+	// The version limit of the folder, for the files that the backup changed, under the lock the job still holds, as on a
+	// server. What it cannot do now, the maintenance does.
+	if src, err := cat.GetSource(ctx, sourceID); err == nil && src.MaxVersions != nil {
+		started := h.now()
+		res, perr := cat.PruneVersions(ctx, r.lock, catalog.PruneOptions{Max: *src.MaxVersions, SinceSeq: point.Seq})
+		if res.Versions > 0 || perr != nil {
+			_ = h.recordPrune(ctx, cat, sourceID, map[string]any{"limit": *src.MaxVersions, "since_seq": point.Seq, "client": r.pc.Name},
+				res.Versions, res.Files, res.PointsMarked, started, perr)
+		}
+		if perr != nil {
+			h.log.Warn("the old versions of a folder of a client could not be deleted after its backup", "client", r.pc.Name, "source", sourceID, "error", perr)
+		}
+		sweepAfter = res.Versions > 0
+	}
 	return nil
 }
 
@@ -522,10 +542,12 @@ func (h *Host) CheckReports(ctx context.Context) int {
 	return ended
 }
 
-// Run ends the jobs that are not reported, until ctx ends.
+// Run ends the jobs that are not reported, and looks after the clients every MaintainEvery, until ctx ends.
 func (h *Host) Run(ctx context.Context) {
 	t := time.NewTicker(checkEvery)
 	defer t.Stop()
+	maintain := time.NewTimer(maintainFirst)
+	defer maintain.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -534,6 +556,9 @@ func (h *Host) Run(ctx context.Context) {
 			if n := h.CheckReports(ctx); n > 0 {
 				h.log.Warn("jobs of clients that stopped reporting were ended", "count", n)
 			}
+		case <-maintain.C:
+			h.Maintain(ctx)
+			maintain.Reset(MaintainEvery)
 		}
 	}
 }
