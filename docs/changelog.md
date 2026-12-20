@@ -17,7 +17,7 @@ The live view, the search and an immediate "Back up now" of people's computers (
 
 ### Changed
 
-- The version number is 1.5.0.
+- The version number is 1.5.0, also in the file properties of the program (its resource file was regenerated), which now describe it as "TimeVault (server and client)".
 
 ### Upgrading
 
@@ -48,7 +48,7 @@ People's computers can be backed up to a server of the group, with the client th
 
 1. Replace the program on the servers, or release it for the automatic update. A server applies the migration of the register when it starts; the migrations of its own schema are unchanged. A server without `TIMEVAULT_CLIENT_ROOT` behaves as before. The servers of a group can be updated one after another.
 2. To back up people's computers: read **Computers of people** in runbook.md first. Get the agreement of the people responsible for security software, serve the host with https, set `TIMEVAULT_CLIENT_ROOT` on the host, allow the accounts on the Computers page, and give people the program.
-3. The resource of the program (its version in Explorer) is rebuilt with `go generate ./cmd/timevault-server`, which needs the tool `go-winres` from the Go module proxy; until then the program says 1.4.0 but its file properties say 1.3.0.
+3. The resource of the program (its version in Explorer) is rebuilt with `go generate ./cmd/timevault-server`, which needs the tool `go-winres` from the Go module proxy; until then the program says 1.4.0 but its file properties say 1.3.0. (Done with 1.5.0.)
 
 ## 1.3.0
 
@@ -639,7 +639,7 @@ TimeVault 每个版本改了什么，以及升级时要做什么。最新的在�
 
 ### 变更
 
-- 版本号为 1.5.0。
+- 版本号为 1.5.0，程序的文件属性中也是如此（资源文件已重新生成），文件说明现在是"TimeVault (server and client)"。
 
 ### 升级
 
@@ -670,7 +670,7 @@ TimeVault 每个版本改了什么，以及升级时要做什么。最新的在�
 
 1. 替换服务器上的程序，或发布它供自动更新使用。服务器启动时会应用登记表的迁移；服务器自身 schema 的迁移没有变化。没有设置 `TIMEVAULT_CLIENT_ROOT` 的服务器的行为和以前一样。组内的服务器可以逐台更新。
 2. 要备份人们的电脑：请先阅读 runbook.md 中的**个人电脑**。征得负责安全软件的人员同意，用 https 提供主机，在主机上设置 `TIMEVAULT_CLIENT_ROOT`，在个人电脑页面上开通账号，然后把程序交给人们。
-3. 程序的资源（资源管理器中显示的版本）用 `go generate ./cmd/timevault-server` 重新生成，这需要从 Go 模块代理获取工具 `go-winres`；在此之前，程序自称 1.4.0，但文件属性仍显示 1.3.0。
+3. 程序的资源（资源管理器中显示的版本）用 `go generate ./cmd/timevault-server` 重新生成，这需要从 Go 模块代理获取工具 `go-winres`；在此之前，程序自称 1.4.0，但文件属性仍显示 1.3.0。（已随 1.5.0 完成。）
 
 ## 1.3.0
 
