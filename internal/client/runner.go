@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"timevault/internal/clientapi"
 	"timevault/internal/repository"
 	"timevault/internal/restore"
+	"timevault/internal/search"
 	"timevault/internal/update"
 )
 
@@ -34,6 +36,36 @@ type Schedule interface {
 	SetLastBackup(source int64, at time.Time)
 }
 
+// Walk is the last complete scan of a folder by this computer, for the probe of the index: when it began, how many items
+// the index held below the folder right before it, whether it captured every file, and the settings of the folder it ran
+// with (Key).
+type Walk struct {
+	At    time.Time `json:"at"`
+	Items int64     `json:"items"`
+	Clean bool      `json:"clean"`
+	Key   string    `json:"key"`
+}
+
+// Walks keeps the last complete scan of each folder between the runs of the program.
+type Walks interface {
+	LastWalk(source int64) (Walk, bool)
+	SetLastWalk(source int64, w Walk)
+	ForgetWalk(source int64)
+}
+
+const (
+	// DefaultFullScanEvery is the longest a folder goes without a complete scan while the index says that it did not
+	// change; probeMargin covers what the index learns late from the journal, and probeTimeout how long it is asked.
+	DefaultFullScanEvery = 24 * time.Hour
+	probeMargin          = 5 * time.Minute
+	probeTimeout         = 10 * time.Second
+)
+
+// walkKey is what of the settings of a folder a scan depends on: another folder or other excludes need a scan.
+func walkKey(src clientapi.Source) string {
+	return src.RootPath + "\x00" + strings.Join(src.Excludes, "\x00")
+}
+
 // RunnerConfig is what a Runner needs.
 type RunnerConfig struct {
 	Conn     *Conn
@@ -49,6 +81,13 @@ type RunnerConfig struct {
 	Update func(ctx context.Context, src update.Source, version string) error
 	// OpenFolder opens the repository in the computer's own shared folder; nil opens it as a chunked repository.
 	OpenFolder func(path string) (*repository.Store, error)
+	// Probe is the index of the computer (1.5.0): before a scheduled backup the runner asks it whether anything below the
+	// folder changed since the last complete scan, as the scheduler of a server does with scheduler_probe, and skips the
+	// scan when nothing did. Nil: every scheduled backup scans. Walks keeps the last scans; FullScanEvery is the longest a
+	// folder goes without one (0 means DefaultFullScanEvery).
+	Probe         search.ChangeProber
+	Walks         Walks
+	FullScanEvery time.Duration
 	// OnChange is called when the status changed, for the window; it must return at once.
 	OnChange func()
 	Log      *slog.Logger
@@ -77,6 +116,10 @@ type JobResult struct {
 	Ended  time.Time `json:"ended"`
 	Point  int64     `json:"point,omitempty"`
 	Counts any       `json:"counts,omitempty"`
+	// Probed: the schedule asked for a backup and the index saw no change, so the folder was not scanned (no job).
+	Probed bool `json:"probed,omitempty"`
+	// clean: the backup captured every file.
+	clean bool
 }
 
 // Status is what the runner knows, for the window.
@@ -126,9 +169,15 @@ func NewRunner(cfg RunnerConfig) *Runner {
 	if r.cfg.Retry <= 0 {
 		r.cfg.Retry = time.Minute
 	}
+	if r.cfg.FullScanEvery <= 0 {
+		r.cfg.FullScanEvery = DefaultFullScanEvery
+	}
 	r.status.Last = map[int64]JobResult{}
 	return r
 }
+
+// UseIndex gives the runner the index of the computer for the probe before a scheduled backup. Call it before Run.
+func (r *Runner) UseIndex(p search.ChangeProber) { r.cfg.Probe = p }
 
 // Status is a copy of what the runner knows.
 func (r *Runner) Status() Status {
@@ -274,6 +323,9 @@ func (r *Runner) cycle(ctx context.Context) (time.Duration, error) {
 		if !r.due(src) {
 			continue
 		}
+		if r.unchanged(ctx, src) {
+			continue
+		}
 		var started clientapi.JobStartAnswer
 		err := r.cfg.Conn.Call(ctx, clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: src.ID, Scheduled: true}, &started)
 		var api *APIError
@@ -306,6 +358,49 @@ func (r *Runner) due(src clientapi.Source) bool {
 	return !ok || r.now().Sub(last) >= time.Duration(*src.ScheduleMinutes)*time.Minute
 }
 
+// unchanged asks the index whether a folder that its schedule asks to back up can be skipped, and when it can, restarts
+// its interval without a scan. It is conservative, as the scheduler of a server is: only when the last complete scan of the
+// folder is recent, ran with its present settings and captured every file, and the index answers in time and sees nothing
+// created, modified, renamed or moved since then, and as many items as before it (a deletion shows only in the number).
+func (r *Runner) unchanged(ctx context.Context, src clientapi.Source) bool {
+	if r.cfg.Probe == nil || r.cfg.Walks == nil {
+		return false
+	}
+	w, ok := r.cfg.Walks.LastWalk(src.ID)
+	if !ok || !w.Clean || w.Key != walkKey(src) || r.now().Sub(w.At) >= r.cfg.FullScanEvery {
+		return false
+	}
+	askCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	res, err := r.cfg.Probe.Probe(askCtx, src.RootPath, w.At.Add(-probeMargin))
+	if err != nil || res.Changed || res.Items != w.Items {
+		return false
+	}
+	if r.cfg.Schedule != nil {
+		r.cfg.Schedule.SetLastBackup(src.ID, r.now())
+	}
+	r.log.Info("a scheduled backup was skipped: the index sees no change", "source", src.ID, "items", res.Items)
+	r.changed(func(s *Status) {
+		s.Last[src.ID] = JobResult{Kind: clientapi.KindBackup, State: clientapi.JobUnchanged, Ended: r.now(), Probed: true}
+	})
+	return true
+}
+
+// countItems is how many items the index holds below a folder, taken right before its scan so that a later probe can
+// tell a deletion; nil when there is no index or it cannot say.
+func (r *Runner) countItems(ctx context.Context, root string) *int64 {
+	if r.cfg.Probe == nil || r.cfg.Walks == nil {
+		return nil
+	}
+	askCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	res, err := r.cfg.Probe.Probe(askCtx, root, time.Time{})
+	if err != nil {
+		return nil
+	}
+	return &res.Items
+}
+
 // StartBackup asks the host for a backup of a folder now ("Back up now" in the window) and wakes the runner, which runs it
 // with its next round.
 func (r *Runner) StartBackup(ctx context.Context, source int64) error {
@@ -315,6 +410,29 @@ func (r *Runner) StartBackup(ctx context.Context, source int64) error {
 	}
 	r.Wake()
 	return nil
+}
+
+// recordWalk keeps a scan that went to its end for the probe of the index, and forgets the last one after a scan that did
+// not. finish and result are read when the job ended.
+func (r *Runner) recordWalk(src clientapi.Source, at time.Time, items *int64, finish clientapi.JobFinishRequest, result JobResult) {
+	if r.cfg.Walks == nil {
+		return
+	}
+	switch finish.State {
+	case clientapi.JobSucceeded:
+		if items != nil {
+			r.cfg.Walks.SetLastWalk(src.ID, Walk{At: at, Items: *items, Clean: result.clean, Key: walkKey(src)})
+			return
+		}
+	case clientapi.JobUnchanged:
+		// Nothing changed since the last recovery point, so whether every file is in it is what the last scan said.
+		prev, ok := r.cfg.Walks.LastWalk(src.ID)
+		if items != nil && ok {
+			r.cfg.Walks.SetLastWalk(src.ID, Walk{At: at, Items: *items, Clean: prev.Clean, Key: walkKey(src)})
+			return
+		}
+	}
+	r.cfg.Walks.ForgetWalk(src.ID)
 }
 
 // repositories opens where the content of the computer is: the host, or its own shared folder.
@@ -387,6 +505,8 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 	if err == nil {
 		switch job.Kind {
 		case clientapi.KindBackup:
+			walkStart, items := r.now(), r.countItems(jobCtx, claim.Source.RootPath)
+			defer func() { r.recordWalk(claim.Source, walkStart, items, finish, result) }()
 			eng := backup.New(backup.Config{Catalog: NewCatalog(r.cfg.Conn, job.ID, claim.Source.ID), Repository: backupRepo,
 				Protected: protected, Snapshot: r.cfg.Snapshot, Logger: r.log})
 			var p catalog.Point
@@ -395,7 +515,7 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 			case errors.Is(err, backup.ErrUnchanged):
 				err, finish.State = nil, clientapi.JobUnchanged
 			case err == nil:
-				finish.PointID, result.Point = p.ID, p.ID
+				finish.PointID, result.Point, result.clean = p.ID, p.ID, p.SkippedCount == 0
 				result.Counts = map[string]int64{"files": p.FileCount, "added": p.AddedCount, "modified": p.ModifiedCount,
 					"deleted": p.DeletedCount, "skipped": p.SkippedCount, "new_bytes": p.NewObjectBytes}
 			}
@@ -433,8 +553,8 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 		// it when it hears nothing more.
 		end, done := context.WithTimeout(context.Background(), 10*time.Second)
 		defer done()
-		_ = r.cfg.Conn.Call(end, clientapi.OpJobFinish, clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobCanceled,
-			Error: "the program on the computer ended"}, nil)
+		finish = clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobCanceled, Error: "the program on the computer ended"}
+		_ = r.cfg.Conn.Call(end, clientapi.OpJobFinish, finish, nil)
 		r.changed(func(s *Status) { s.Job = nil })
 		return nil
 	case err != nil:

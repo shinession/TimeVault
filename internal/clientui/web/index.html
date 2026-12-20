@@ -92,6 +92,7 @@ const T = {
     m_sso_off: "The server has no sign-in with Windows; use the password.", m_internal: "The server failed.", m_not_found: "Not found.",
     ph_snapshot_preparing: "making a snapshot", ph_scanning: "looking for changes", ph_manifest_validating: "checking", ph_committing: "saving",
     ph_committed: "saved", ph_planning: "planning", ph_restoring: "restoring", ph_done: "done",
+    probed: "the index saw no change, so the folder was not scanned",
     update_blocked: "The server runs version {0}, this program {1}. It updates itself only from a server that is reached with https: ask the IT department to install the new version."
   },
   zh: {
@@ -129,6 +130,7 @@ const T = {
     m_sso_off: "服务器没有配置 Windows 登录，请用密码登录。", m_internal: "服务器出错。", m_not_found: "未找到。",
     ph_snapshot_preparing: "正在创建快照", ph_scanning: "正在查找变化", ph_manifest_validating: "正在检查", ph_committing: "正在保存",
     ph_committed: "已保存", ph_planning: "正在规划", ph_restoring: "正在恢复", ph_done: "完成",
+    probed: "索引没有发现变化，所以没有扫描该文件夹",
     update_blocked: "服务器运行的是 {0} 版，本程序是 {1} 版。本程序只会从通过 https 访问的服务器自动更新：请联系 IT 部门安装新版本。"
   }
 };
@@ -184,7 +186,7 @@ function progressText(job) {
 }
 function lastText(l) {
   if (!l) return t("never");
-  return `${t(l.kind)} ${t(l.state)} · ${when(l.ended)}${l.error ? ` <span class="small" style="color:var(--bad)">${esc(l.error)}</span>` : ""}`;
+  return `${t(l.kind)} ${t(l.state)} · ${when(l.ended)}${l.probed ? ` <span class="small muted">(${t("probed")})</span>` : ""}${l.error ? ` <span class="small" style="color:var(--bad)">${esc(l.error)}</span>` : ""}`;
 }
 function renderConnect(v) {
   return `<div class="card"><h2>${t("connect_title")}</h2><label>${t("address")}</label><input type="text" id="address" value="${esc(v.host || "")}" placeholder="https://">

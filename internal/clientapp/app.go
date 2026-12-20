@@ -215,7 +215,7 @@ func (a *App) startRunner() {
 	}
 	r := client.NewRunner(client.RunnerConfig{
 		Conn: a.conn(s), Version: a.o.Version, Computer: a.o.Computer, RestoreRoot: a.restoreRoot,
-		Schedule: a.o.Store, Update: upd, OnChange: a.changed, Log: a.log, Retry: a.o.RunnerRetry,
+		Schedule: a.o.Store, Walks: a.o.Store, Update: upd, OnChange: a.changed, Log: a.log, Retry: a.o.RunnerRetry,
 	})
 	ctx, cancel := context.WithCancel(a.ctx)
 	done := make(chan struct{})
@@ -232,6 +232,10 @@ func (a *App) startRunner() {
 			}
 			return roots, nil
 		})
+	}
+	// A scheduled backup asks the index first, and skips the scan of a folder in which nothing changed.
+	if prober, ok := provider.(search.ChangeProber); ok {
+		r.UseIndex(prober)
 	}
 	listener := client.NewListener(client.ListenerConfig{Conn: a.conn(s), Sources: func() []clientapi.Source { return r.Status().Sources },
 		Search: provider, Wake: r.Wake, Log: a.log, Retry: a.o.RunnerRetry})
@@ -465,8 +469,8 @@ func (a *App) signedIn(in clientapi.SignInAnswer) (*Message, error) {
 			s.HostName = in.Host
 		}
 		if in.TookOver {
-			// The schedule of the old computer is not this one's.
-			s.LastBackup = nil
+			// The schedule and the scans of the old computer are not this one's.
+			s.LastBackup, s.Walks = nil, nil
 		}
 		first = !s.AutostartSet
 		s.AutostartSet = true

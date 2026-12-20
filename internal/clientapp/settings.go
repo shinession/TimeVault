@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"timevault/internal/client"
 )
 
 // SettingsFile is the name of the settings file in the folder of the program's data.
@@ -49,6 +51,8 @@ type Settings struct {
 	Language string `json:"language,omitempty"`
 	// LastBackup is when each folder (by its number) was backed up last by this computer.
 	LastBackup map[string]time.Time `json:"last_backup,omitempty"`
+	// Walks are the last complete scans of the folders, for the probe of the index before a scheduled backup.
+	Walks map[string]client.Walk `json:"walks,omitempty"`
 	// TookOver: the last sign-in took the backups of another computer over, so the folders are off until they are checked.
 	TookOver bool `json:"took_over,omitempty"`
 	// UpdateVersion and UpdateAt are the last program of the host that was put in place, so that a host whose program
@@ -71,7 +75,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	for _, k := range []string{"host", "host_name", "client", "owner", "owner_name", "token", "restore_root", "search_off",
-		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at"} {
+		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at", "walks"} {
 		delete(all, k)
 	}
 	*s = Settings(p)
@@ -146,6 +150,10 @@ func (st *Store) copyLocked() Settings {
 	s.LastBackup = make(map[string]time.Time, len(st.s.LastBackup))
 	for k, v := range st.s.LastBackup {
 		s.LastBackup[k] = v
+	}
+	s.Walks = make(map[string]client.Walk, len(st.s.Walks))
+	for k, v := range st.s.Walks {
+		s.Walks[k] = v
 	}
 	return s
 }
@@ -227,6 +235,31 @@ func (st *Store) LastBackup(source int64) (time.Time, bool) {
 	defer st.mu.Unlock()
 	t, ok := st.s.LastBackup[strconv.FormatInt(source, 10)]
 	return t, ok
+}
+
+// LastWalk, SetLastWalk and ForgetWalk are the client.Walks of the runner.
+func (st *Store) LastWalk(source int64) (client.Walk, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	w, ok := st.s.Walks[strconv.FormatInt(source, 10)]
+	return w, ok
+}
+
+func (st *Store) SetLastWalk(source int64, w client.Walk) {
+	w.At = w.At.UTC()
+	_ = st.Update(func(s *Settings) {
+		if s.Walks == nil {
+			s.Walks = map[string]client.Walk{}
+		}
+		s.Walks[strconv.FormatInt(source, 10)] = w
+	})
+}
+
+func (st *Store) ForgetWalk(source int64) {
+	if _, ok := st.LastWalk(source); !ok {
+		return
+	}
+	_ = st.Update(func(s *Settings) { delete(s.Walks, strconv.FormatInt(source, 10)) })
 }
 
 func (st *Store) SetLastBackup(source int64, at time.Time) {

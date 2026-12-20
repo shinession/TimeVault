@@ -12,6 +12,7 @@ The live view, the search and an immediate "Back up now" of people's computers (
 
 - **The current files of a computer** on the Explorer and in `GET /api/v1/files`, read from the computer's disk while it is connected, marked against its newest recovery point, with what was deleted since. The host asks the computer over a call that the computer keeps open (`listen`, `answer`); a computer that is not connected answers `503` `client_offline`.
 - **The search of a computer** with its own NTFS index, as on the servers: on by default, and the person can switch it off in the window (**Make my folders searchable on the server**); with it the folders also show the sizes of their subfolders.
+- **Scheduled backups ask the index first:** a computer does not scan a folder in which its index sees no change since the last complete scan (at least one complete scan a day), as a server does with `scheduler_probe`.
 - **Back up now at once:** a backup or a restore queued on the pages wakes the computer up, and it starts within a second instead of within 15 seconds.
 - **Another server of the group** shows the current files and the search of a computer through its host, with the new server-to-server operations `client-live` and `client-search`.
 
@@ -635,6 +636,7 @@ TimeVault 每个版本改了什么，以及升级时要做什么。最新的在�
 
 - **电脑上的当前文件**显示在资源浏览器和 `GET /api/v1/files` 中，在电脑连接期间从它的磁盘读取，与它最新的恢复点对照标记，并列出此后被删除的内容。主机通过电脑保持打开的调用（`listen`、`answer`）询问电脑；未连接的电脑回答 `503` `client_offline`。
 - **电脑的搜索**和服务器一样使用它自己的 NTFS 索引：默认开启，本人可以在窗口中关闭（**让服务器可以搜索我的文件夹**）；开启时，文件夹还会显示其子文件夹的大小。
+- **按计划备份先问索引：** 索引看到上一次完整扫描以来没有变化的文件夹，电脑不会再扫描（每天至少完整扫描一次），和服务器使用 `scheduler_probe` 时一样。
 - **立即备份：** 在页面上排队的备份或恢复会唤醒电脑，它会在一秒内开始，而不是在 15 秒之内。
 - **组内的其他服务器**通过电脑的主机显示电脑上的当前文件和搜索，使用新的服务器间操作 `client-live` 和 `client-search`。
 

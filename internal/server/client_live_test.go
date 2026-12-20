@@ -145,3 +145,96 @@ func TestTheLiveViewAndTheSearchOfAComputerComeFromTheComputer(t *testing.T) {
 		t.Fatalf("the Explorer of a computer that does not listen = %d", res.StatusCode)
 	}
 }
+
+// A scheduled backup of a computer asks its index first, as the scheduler of a server does with scheduler_probe: a folder in
+// which nothing changed since its last complete scan is not scanned again; a change, a deletion or a scan older than a day
+// makes it scan.
+func TestAComputerSkipsTheScanOfAFolderThatItsIndexSeesUnchanged(t *testing.T) {
+	h := newHostHarness(t)
+	mock := search.NewMock(nil)
+	p := newProgram(t, h, "test", func(o *clientapp.Options) {
+		o.Index = func(context.Context, func(context.Context) ([]string, error)) search.Provider { return mock }
+	})
+	mock.SetProbe(p.dir, search.ProbeResult{Items: 3})
+	if err := p.app.Connect(h.srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	p.done("connect")
+	if err := p.app.SignIn(userID, "alice-secret", ""); err != nil {
+		t.Fatal(err)
+	}
+	p.done("sign-in")
+	p.write("a.txt", "alpha")
+	p.write("b.txt", "bravo")
+	if err := p.app.AddFolder(clientapp.Folder{Path: p.dir, ScheduleMinutes: 60}); err != nil {
+		t.Fatal(err)
+	}
+	p.done("the folder")
+	v := p.until("the first scheduled backup", func(v clientapp.View) bool {
+		return len(v.Status.Sources) == 1 && v.Status.Last[v.Status.Sources[0].ID].State == clientapi.JobSucceeded
+	})
+	src := v.Status.Sources[0]
+	first := v.Status.Last[src.ID]
+	if w, ok := p.store.LastWalk(src.ID); !ok || w.Items != 3 || !w.Clean {
+		t.Fatalf("the scan was not kept for the probe: %+v, %v", w, ok)
+	}
+	pc, err := h.reg.PC(context.Background(), v.Client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backups := func() int {
+		var n int
+		if err := h.env.Pool.QueryRow(context.Background(), `SELECT count(*) FROM `+pc.Schema+`.jobs WHERE kind = 'backup'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	jobsBefore := backups()
+
+	// due makes the schedule ask for a backup now and waits for the runner to decide.
+	due := func(what string, ok func(l clientapi.Source, v clientapp.View) bool) clientapp.View {
+		t.Helper()
+		p.store.SetLastBackup(src.ID, time.Now().Add(-2*time.Hour))
+		p.app.Refresh()
+		return p.until(what, func(v clientapp.View) bool { return ok(src, v) })
+	}
+
+	// Nothing changed: no scan, no job, and the interval starts again.
+	v = due("the probe", func(src clientapi.Source, v clientapp.View) bool { return v.Status.Last[src.ID].Probed })
+	if l := v.Status.Last[src.ID]; l.State != clientapi.JobUnchanged || backups() != jobsBefore {
+		t.Fatalf("a folder that did not change: %+v, %d backups (was %d)", l, backups(), jobsBefore)
+	}
+	if at, ok := p.store.LastBackup(src.ID); !ok || time.Since(at) > time.Minute {
+		t.Fatalf("the interval did not start again: %v", at)
+	}
+
+	// A change, a deletion (one item less), and a scan older than a day each make it scan.
+	scans := first.ID
+	for _, c := range []struct {
+		name  string
+		probe search.ProbeResult
+		prep  func()
+	}{
+		{"a change", search.ProbeResult{Items: 3, Changed: true}, nil},
+		{"a deletion", search.ProbeResult{Items: 2}, nil},
+		{"a scan older than a day", search.ProbeResult{Items: 2}, func() {
+			w, _ := p.store.LastWalk(src.ID)
+			w.At = time.Now().Add(-25 * time.Hour)
+			p.store.SetLastWalk(src.ID, w)
+		}},
+	} {
+		mock.SetProbe(p.dir, c.probe)
+		if c.prep != nil {
+			c.prep()
+		}
+		prev := scans
+		v = due(c.name, func(src clientapi.Source, v clientapp.View) bool {
+			l := v.Status.Last[src.ID]
+			return l.ID != 0 && l.ID != prev && !l.Probed
+		})
+		scans = v.Status.Last[src.ID].ID
+	}
+	// With its present count kept, the folder is skipped again.
+	mock.SetProbe(p.dir, search.ProbeResult{Items: 2})
+	due("the probe after the scans", func(src clientapi.Source, v clientapp.View) bool { return v.Status.Last[src.ID].Probed })
+}
