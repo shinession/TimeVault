@@ -84,12 +84,16 @@ type running struct {
 	// gate is held when the content of the client is on this server.
 	gate    *backup.Gate
 	started time.Time
-	// prevSeq is the newest committed recovery point of the folder when the job was claimed: the point a backup that
-	// succeeds names must be newer.
-	prevSeq int
-	// last is when the job was claimed or last reported.
+	// last is when the job was claimed, last reported or last called the catalog.
 	last time.Time
 	done bool
+	// point is the recovery point the job builds (catalog/begin), with the newest committed sequence number before it;
+	// committed is the id of the point it committed (catalog/commit), which a backup that succeeds names.
+	point     *catalog.Point
+	pointPrev int
+	committed int64
+	// ops counts the reads of the catalog that run without mu (catalog.go); end waits for them.
+	ops sync.WaitGroup
 }
 
 // gateOf is the gate of the sweep of the repository of a client.
@@ -212,13 +216,6 @@ func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, 
 	if err != nil {
 		return jobs.Job{}, catalog.Source{}, err
 	}
-	prevSeq := 0
-	if latest, err := cat.LatestCommitted(ctx, src.ID); err == nil {
-		prevSeq = latest.Seq
-	} else if !errors.Is(err, catalog.ErrNotFound) {
-		lock.Unlock()
-		return jobs.Job{}, catalog.Source{}, err
-	}
 	var gate *backup.Gate
 	if pc.Storage == cluster.StorageServer {
 		gate = h.gateOf(pc)
@@ -244,7 +241,7 @@ func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, 
 	}
 	job.State = jobs.StateRunning
 	now := h.now()
-	r.job, r.src, r.lock, r.gate, r.started, r.last, r.prevSeq = job, src, lock, gate, now, now, prevSeq
+	r.job, r.src, r.lock, r.gate, r.started, r.last = job, src, lock, gate, now, now
 	claimed = true
 	h.log.Info("a client runs a job", "client", pc.Name, "job", job.ID, "kind", job.Kind, "source", src.ID)
 	return job, src, nil
@@ -381,10 +378,10 @@ func (h *Host) Finish(ctx context.Context, token string, jobID int64, out Outcom
 	defer r.mu.Unlock()
 	var point *catalog.Point
 	if out.State == OutcomeSucceeded {
-		p, err := catalog.NewStore(r.pool).GetPoint(ctx, out.PointID)
-		if errors.Is(err, catalog.ErrNotFound) || (err == nil && (p.SourceID != r.src.ID || p.State != catalog.StateCommitted || p.Seq <= r.prevSeq)) {
-			return fmt.Errorf("%w: a backup that succeeded names the recovery point of its folder that it committed", ErrInvalid)
+		if r.committed == 0 || out.PointID != r.committed {
+			return fmt.Errorf("%w: a backup that succeeded names the recovery point that it committed (catalog/commit)", ErrInvalid)
 		}
+		p, err := catalog.NewStore(r.pool).GetPoint(ctx, out.PointID)
 		if err != nil {
 			return err
 		}
@@ -398,8 +395,10 @@ func (h *Host) Finish(ctx context.Context, token string, jobID int64, out Outcom
 func (h *Host) end(ctx context.Context, r *running, state, reason string, point *catalog.Point) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
+	// No read of the catalog starts any more, and the ones that run are waited for before the lock is given back.
+	r.done = true
+	r.ops.Wait()
 	defer func() {
-		r.done = true
 		if r.gate != nil {
 			r.gate.Leave()
 		}

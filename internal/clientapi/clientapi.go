@@ -9,6 +9,8 @@ package clientapi
 import (
 	"encoding/json"
 	"time"
+
+	"timevault/internal/catalog"
 )
 
 const (
@@ -34,7 +36,65 @@ const (
 	OpJobClaim     = "jobs/claim"
 	OpJobReport    = "jobs/report"
 	OpJobFinish    = "jobs/finish"
+
+	// The catalog of the client, for the backup engine on the computer while it runs a job (CatalogRequest). Every call
+	// names the job; the host answers only for the folder of that job, under the source lock it holds for it.
+	OpCatalogSource   = "catalog/source"   // the folder of the job: catalog.Source
+	OpCatalogLatest   = "catalog/latest"   // its newest committed recovery point: catalog.Point, or not_found
+	OpCatalogPoint    = "catalog/point"    // a recovery point of the folder (PointID): catalog.Point
+	OpCatalogRoot     = "catalog/root"     // the root node of the folder: CatalogRootAnswer, or not_found before the first backup
+	OpCatalogChildren = "catalog/children" // the entries below Parent at Seq: map[string]catalog.Entry
+	OpCatalogWalk     = "catalog/walk"     // everything below Parent at Seq, as JSON lines (CatalogWalkLine)
+	OpCatalogBegin    = "catalog/begin"    // starts the recovery point of the job: CatalogBeginAnswer
+	OpCatalogApply    = "catalog/apply"    // the changes of one folder (Parent): catalog.ApplyResult
+	OpCatalogCommit   = "catalog/commit"   // commits the recovery point (Stats, Manifest)
+	OpCatalogFail     = "catalog/fail"     // marks the recovery point failed or aborted (State, Reason)
+	OpCatalogDiscard  = "catalog/discard"  // removes the recovery point, which found nothing to record
 )
+
+// MaxCatalogBody bounds the body of a call of the catalog; the other calls have the 1 MiB of every request. A folder with
+// more changes than MaxApplyChanges is sent in several calls of catalog/apply.
+const (
+	MaxCatalogBody  = 32 << 20
+	MaxApplyChanges = 5000
+)
+
+// CatalogRequest is the body of every call of the catalog: Job and what the operation takes. The catalog's own structures
+// travel as they are (both sides are this program); a change to them that is not additive raises Version.
+type CatalogRequest struct {
+	Job      int64               `json:"job"`
+	PointID  int64               `json:"point_id,omitempty"`
+	PrevSeq  int                 `json:"prev_seq,omitempty"`
+	Parent   int64               `json:"parent,omitempty"`
+	Seq      int                 `json:"seq,omitempty"`
+	Rel      string              `json:"rel,omitempty"`
+	Changes  []catalog.Change    `json:"changes,omitempty"`
+	Objects  []catalog.ObjectRef `json:"objects,omitempty"`
+	Stats    *catalog.Stats      `json:"stats,omitempty"`
+	Manifest []byte              `json:"manifest,omitempty"`
+	State    string              `json:"state,omitempty"`
+	Reason   string              `json:"reason,omitempty"`
+}
+
+// CatalogRootAnswer is the root node of the folder of the job.
+type CatalogRootAnswer struct {
+	Node int64 `json:"node"`
+}
+
+// CatalogBeginAnswer is the recovery point the job builds, and the newest committed one before it (0 for the first).
+type CatalogBeginAnswer struct {
+	Point   catalog.Point `json:"point"`
+	PrevSeq int           `json:"prev_seq"`
+}
+
+// CatalogWalkLine is one line of the answer of catalog/walk: an entry, or at the end End, or Error when the walk failed
+// on the way. A walk without its End line was cut off.
+type CatalogWalkLine struct {
+	Rel   string         `json:"rel,omitempty"`
+	Entry *catalog.Entry `json:"entry,omitempty"`
+	End   bool           `json:"end,omitempty"`
+	Error *Error         `json:"error,omitempty"`
+}
 
 // Where the content of a client is (SetupRequest.Storage).
 const (

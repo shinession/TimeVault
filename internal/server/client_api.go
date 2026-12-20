@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"mime"
@@ -61,6 +62,11 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientJobReport(w, r)
 	case clientapi.OpJobFinish:
 		s.clientJobFinish(w, r)
+	case clientapi.OpCatalogWalk:
+		s.clientCatalogWalk(w, r)
+	case clientapi.OpCatalogSource, clientapi.OpCatalogLatest, clientapi.OpCatalogPoint, clientapi.OpCatalogRoot, clientapi.OpCatalogChildren,
+		clientapi.OpCatalogBegin, clientapi.OpCatalogApply, clientapi.OpCatalogCommit, clientapi.OpCatalogFail, clientapi.OpCatalogDiscard:
+		s.clientCatalog(w, r, op)
 	default:
 		clientError(w, http.StatusNotFound, clientapi.ErrInvalidRequest, "no such operation")
 	}
@@ -90,47 +96,63 @@ func bearer(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-// clientFailed answers a call that the host refused, or that failed.
-func (s *Server) clientFailed(w http.ResponseWriter, r *http.Request, err error) {
+// clientRefusal classifies an error of a call of a client: the status, the key and the message of the answer. ok is false
+// for a failure of the host, which is not the computer's to know about.
+func clientRefusal(err error) (status int, key, message string, ok bool) {
 	switch {
 	case errors.Is(err, host.ErrInvalid):
-		clientError(w, http.StatusBadRequest, clientapi.ErrInvalidRequest, strings.TrimPrefix(err.Error(), "host: "))
+		return http.StatusBadRequest, clientapi.ErrInvalidRequest, strings.TrimPrefix(err.Error(), "host: "), true
 	case errors.Is(err, cluster.ErrUnknownToken):
-		clientError(w, http.StatusUnauthorized, clientapi.ErrUnauthenticated, "the sign-in of this computer is not known or has ended: sign in again")
+		return http.StatusUnauthorized, clientapi.ErrUnauthenticated, "the sign-in of this computer is not known or has ended: sign in again", true
 	case errors.Is(err, cluster.ErrNotAllowed):
-		clientError(w, http.StatusForbidden, clientapi.ErrNotAllowed, "this account may not back up a computer: an administrator allows the accounts one by one")
+		return http.StatusForbidden, clientapi.ErrNotAllowed, "this account may not back up a computer: an administrator allows the accounts one by one", true
 	case errors.Is(err, cluster.ErrMachineTaken):
-		clientError(w, http.StatusConflict, clientapi.ErrMachineTaken, "this computer is backed up for another account, or is a client already")
+		return http.StatusConflict, clientapi.ErrMachineTaken, "this computer is backed up for another account, or is a client already", true
 	case errors.Is(err, cluster.ErrNotOwner):
-		clientError(w, http.StatusForbidden, clientapi.ErrNotOwner, "that is not a computer of this account")
+		return http.StatusForbidden, clientapi.ErrNotOwner, "that is not a computer of this account", true
 	case errors.Is(err, host.ErrOtherHost):
-		clientError(w, http.StatusConflict, clientapi.ErrOtherHost, "this computer is kept by another server of the group: sign in there")
+		return http.StatusConflict, clientapi.ErrOtherHost, "this computer is kept by another server of the group: sign in there", true
 	case errors.Is(err, backup.ErrInvalidSource):
-		clientError(w, http.StatusBadRequest, clientapi.ErrInvalidRequest, strings.TrimPrefix(err.Error(), "invalid source: "))
+		return http.StatusBadRequest, clientapi.ErrInvalidRequest, strings.TrimPrefix(err.Error(), "invalid source: "), true
 	case errors.Is(err, host.ErrNoSuchSource):
-		clientError(w, http.StatusNotFound, clientapi.ErrNotFound, "this computer has no such folder")
+		return http.StatusNotFound, clientapi.ErrNotFound, "this computer has no such folder", true
 	case errors.Is(err, host.ErrStorageFixed):
-		clientError(w, http.StatusConflict, clientapi.ErrStorageFixed, "the content of this computer is stored already, so its place cannot change")
+		return http.StatusConflict, clientapi.ErrStorageFixed, "the content of this computer is stored already, so its place cannot change", true
 	case errors.Is(err, host.ErrLimitLowered):
-		clientError(w, http.StatusConflict, clientapi.ErrLimitLowered, "a limit of versions or days cannot be lowered yet")
+		return http.StatusConflict, clientapi.ErrLimitLowered, "a limit of versions or days cannot be lowered yet", true
 	case errors.Is(err, catalog.ErrBusy):
-		clientError(w, http.StatusConflict, clientapi.ErrBusy, "a backup of this folder runs: try again when it has ended")
+		return http.StatusConflict, clientapi.ErrBusy, "a backup of this folder runs: try again when it has ended", true
 	case errors.Is(err, host.ErrBusy):
-		clientError(w, http.StatusConflict, clientapi.ErrBusy, "another job of this computer or of the folder runs, or its repository is being cleaned up: try again with the next sync")
+		return http.StatusConflict, clientapi.ErrBusy, "another job of this computer or of the folder runs, or its repository is being cleaned up: try again with the next sync", true
 	case errors.Is(err, host.ErrSourceOff):
-		clientError(w, http.StatusConflict, clientapi.ErrSourceOff, "the folder is switched off")
+		return http.StatusConflict, clientapi.ErrSourceOff, "the folder is switched off", true
 	case errors.Is(err, host.ErrNoSuchJob):
-		clientError(w, http.StatusNotFound, clientapi.ErrNotFound, "this computer has no such job")
+		return http.StatusNotFound, clientapi.ErrNotFound, "this computer has no such job", true
 	case errors.Is(err, host.ErrNotQueued):
-		clientError(w, http.StatusConflict, clientapi.ErrNotQueued, "the job does not wait to be run by this computer")
+		return http.StatusConflict, clientapi.ErrNotQueued, "the job does not wait to be run by this computer", true
 	case errors.Is(err, host.ErrJobNotRunning):
-		clientError(w, http.StatusConflict, clientapi.ErrJobNotRunning, "the job does not run for this computer any more: stop it")
-	default:
-		id := newID()
-		noteRef(r.Context(), id)
-		s.log.Error("a call of a client failed", append(s.requestAttrs(r), "id", id, "error", err)...)
-		clientError(w, http.StatusInternalServerError, clientapi.ErrInternal, "internal error, reference "+id)
+		return http.StatusConflict, clientapi.ErrJobNotRunning, "the job does not run for this computer any more: stop it", true
+	case errors.Is(err, catalog.ErrNotFound):
+		return http.StatusNotFound, clientapi.ErrNotFound, "that is not in the catalog of this computer", true
 	}
+	return 0, "", "", false
+}
+
+// clientFailed answers a call that the host refused, or that failed.
+func (s *Server) clientFailed(w http.ResponseWriter, r *http.Request, err error) {
+	status, key, message, ok := clientRefusal(err)
+	if !ok {
+		status, key, message = http.StatusInternalServerError, clientapi.ErrInternal, s.internalRef(r, err)
+	}
+	clientError(w, status, key, message)
+}
+
+// internalRef logs a failure of the host for a call of a client and returns the message with its reference.
+func (s *Server) internalRef(r *http.Request, err error) string {
+	id := newID()
+	noteRef(r.Context(), id)
+	s.log.Error("a call of a client failed", append(s.requestAttrs(r), "id", id, "error", err)...)
+	return "internal error, reference " + id
 }
 
 func (s *Server) clientHello(w http.ResponseWriter) {
@@ -406,4 +428,59 @@ func (s *Server) clientJobFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// clientCatalog runs an operation of the catalog for the job that the computer runs.
+func (s *Server) clientCatalog(w http.ResponseWriter, r *http.Request, op string) {
+	var in clientapi.CatalogRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	out, err := s.opts.Host.Catalog(r.Context(), bearer(r), op, in)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// clientCatalogWalk streams everything below a node of the folder of the job as JSON lines (clientapi.CatalogWalkLine),
+// so that a large folder is neither held in memory nor in one answer. A refusal before the first entry is an ordinary
+// answer; a failure on the way is the last line, and a walk that ends well ends with End.
+func (s *Server) clientCatalogWalk(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.CatalogRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	buf := bufio.NewWriterSize(w, 64<<10)
+	enc := json.NewEncoder(buf)
+	started := false
+	start := func() {
+		if !started {
+			started = true
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.WriteHeader(http.StatusOK)
+		}
+	}
+	err := s.opts.Host.CatalogWalk(r.Context(), bearer(r), in, func(rel string, e catalog.Entry) error {
+		start()
+		return enc.Encode(clientapi.CatalogWalkLine{Rel: rel, Entry: &e})
+	})
+	if err != nil && !started {
+		s.clientFailed(w, r, err)
+		return
+	}
+	start()
+	last := clientapi.CatalogWalkLine{End: true}
+	if err != nil {
+		_, key, message, ok := clientRefusal(err)
+		if !ok {
+			key, message = clientapi.ErrInternal, s.internalRef(r, err)
+		}
+		last = clientapi.CatalogWalkLine{Error: &clientapi.Error{Key: key, Message: message}}
+	}
+	_ = enc.Encode(last)
+	if err := buf.Flush(); err != nil {
+		s.log.Debug("the walk of a catalog could not be sent to the client", "error", err)
+	}
 }

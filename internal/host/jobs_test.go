@@ -12,6 +12,7 @@ import (
 
 	"timevault/internal/backup"
 	"timevault/internal/catalog"
+	"timevault/internal/clientapi"
 	"timevault/internal/cluster"
 	"timevault/internal/host"
 	"timevault/internal/jobs"
@@ -224,11 +225,18 @@ func TestABackupOfAClientEndsAsTheComputerSays(t *testing.T) {
 		return job
 	}
 
-	// Succeeded: the job names the point it committed.
+	// Succeeded: the job names the point it committed through the catalog of the host.
 	job := run(false)
-	var committed int64
-	if err := c.pool.QueryRow(ctx, `INSERT INTO recovery_points (source_id, seq, kind, state, committed_at, file_count, total_bytes)
-		VALUES ($1, 1, 'full', 'committed', now(), 3, 100) RETURNING id`, c.docs.ID).Scan(&committed); err != nil {
+	if err := e.host.Finish(ctx, tok, job.ID, host.Outcome{State: host.OutcomeSucceeded, PointID: 1}); !errors.Is(err, host.ErrInvalid) {
+		t.Fatalf("a success before a commit = %v, want ErrInvalid", err)
+	}
+	began, err := e.host.Catalog(ctx, tok, clientapi.OpCatalogBegin, clientapi.CatalogRequest{Job: job.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed := began.(clientapi.CatalogBeginAnswer).Point.ID
+	if _, err := e.host.Catalog(ctx, tok, clientapi.OpCatalogCommit, clientapi.CatalogRequest{Job: job.ID, PointID: committed,
+		Stats: &catalog.Stats{FileCount: 3, TotalBytes: 100}, Manifest: make([]byte, 32)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.host.Finish(ctx, tok, job.ID, host.Outcome{State: host.OutcomeSucceeded, PointID: committed}); err != nil {

@@ -170,8 +170,21 @@ func (s *Server) Handler() http.Handler {
 	// The recoverer is inside the request log, so a request that panicked is logged like any other, as a 500.
 	h = s.recoverer(h)
 	h = s.requestLog(h)
-	h = http.MaxBytesHandler(h, maxFormBytes)
+	h = limitBodies(h)
 	return s.withBase(h)
+}
+
+// limitBodies bounds the body of every request to maxFormBytes, but the calls of the catalog of the clients, which carry
+// the changes of a folder at a time, to clientapi.MaxCatalogBody.
+func limitBodies(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := int64(maxFormBytes)
+		if strings.HasPrefix(r.URL.Path, clientapi.Path+"catalog/") {
+			limit = clientapi.MaxCatalogBody
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) routes() {
