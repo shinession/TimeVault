@@ -112,6 +112,8 @@ func Run(o Options) int {
 	computer, _ := os.Hostname()
 	home, _ := os.UserHomeDir()
 
+	update.RemoveLeftovers(o.Exe)
+
 	runtime.LockOSThread()
 	enableDPIAwareness()
 	u := &ui{opts: o, log: log}

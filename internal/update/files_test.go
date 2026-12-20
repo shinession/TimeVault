@@ -308,6 +308,172 @@ func TestSwapReplacesAProgramThatIsRunning(t *testing.T) {
 	}
 }
 
+// shortWaits makes the waits for a held file short, for a test that lets one run out.
+func shortWaits(t *testing.T, d time.Duration) {
+	t.Helper()
+	oldFree, oldSwap := freeWait, swapWait
+	freeWait, swapWait = d, d
+	t.Cleanup(func() { freeWait, swapWait = oldFree, oldSwap })
+}
+
+// hold opens a file the way a virus scanner or a folder window does: to read it, letting others read and write it but
+// not rename or delete it (os.Open does not share the right to delete).
+func hold(t *testing.T, path string) *os.File {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to rename a file that is open")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
+func TestNextPathIsNotAProgram(t *testing.T) {
+	if got, want := NextPath(filepath.Join("d:", "tv", "timevault.exe")), filepath.Join("d:", "tv", "timevault.next"); got != want {
+		t.Errorf("NextPath = %q, want %q", got, want)
+	}
+	if got := NextPath("timevault"); got != "timevault.next" {
+		t.Errorf("NextPath without an extension = %q", got)
+	}
+}
+
+// What happened on s3 on 2026-12-20, when 1.5.1 was released: something held the staged program right after it was examined,
+// so it could not be renamed into place, and the update was given up. The copy is made from the staged program while it is held, and the
+// update goes through.
+func TestAStagedProgramThatSomethingHoldsIsPutInPlaceThroughACopy(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "timevault.exe")
+	staged := StagedPath(exe)
+	writeFile(t, exe, []byte("old"))
+	writeFile(t, staged, []byte("new"))
+	hold(t, staged)
+	if err := os.Rename(staged, filepath.Join(dir, "probe.exe")); err == nil {
+		t.Fatal("the held program could be renamed: the test does not hold it the way the failure needs")
+	}
+
+	next, err := PrepareNext(exe, staged, sum([]byte("new")))
+	if err != nil {
+		t.Fatalf("PrepareNext: %v", err)
+	}
+	if next != NextPath(exe) || exists(next+".part") {
+		t.Errorf("next = %q, part left = %v", next, exists(next+".part"))
+	}
+	previous, err := Swap(exe, next, "0.1.7")
+	if err != nil {
+		t.Fatalf("Swap: %v", err)
+	}
+	if got := readFile(t, exe); got != "new" {
+		t.Errorf("the program is %q", got)
+	}
+	if got := readFile(t, previous); got != "old" {
+		t.Errorf("the kept program is %q", got)
+	}
+	if exists(next) {
+		t.Error("the copy is still there")
+	}
+}
+
+func TestPrepareNextOnlyCopiesTheProgramOfTheManifest(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "timevault.exe")
+	staged := StagedPath(exe)
+	writeFile(t, staged, []byte("new"))
+	writeFile(t, NextPath(exe), []byte("an older copy"))
+
+	if _, err := PrepareNext(exe, staged, sum([]byte("other"))); !errors.Is(err, ErrMismatch) {
+		t.Fatalf("a program that is not the one of the manifest: %v, want an ErrMismatch", err)
+	}
+	if exists(NextPath(exe)) || exists(NextPath(exe)+".part") {
+		t.Error("a copy was left")
+	}
+	if _, err := PrepareNext(exe, filepath.Join(dir, "missing.exe"), sum([]byte("new"))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a staged program that is gone: %v, want ErrNotExist", err)
+	}
+	next, err := PrepareNext(exe, staged, sum([]byte("new")))
+	if err != nil || readFile(t, next) != "new" {
+		t.Fatalf("PrepareNext = %q, %v", next, err)
+	}
+}
+
+// A virus scanner that looks at a new file lets it go after a while: the rename waits for it, and gives up when it
+// does not.
+func TestRenameWaitWaitsForAFileThatIsLetGo(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	writeFile(t, from, []byte("x"))
+	f := hold(t, from)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		_ = f.Close()
+	}()
+	started := time.Now()
+	if err := renameWait(from, to, 5*time.Second); err != nil {
+		t.Fatalf("renameWait: %v", err)
+	}
+	if took := time.Since(started); took < 300*time.Millisecond {
+		t.Errorf("the rename went through after %s, while the file was held", took)
+	}
+
+	writeFile(t, from, []byte("y"))
+	hold(t, from)
+	started = time.Now()
+	if err := renameWait(from, filepath.Join(dir, "c"), 300*time.Millisecond); err == nil {
+		t.Fatal("a file that stays held was renamed")
+	}
+	if took := time.Since(started); took < 300*time.Millisecond || took > 3*time.Second {
+		t.Errorf("giving up took %s", took)
+	}
+	if err := renameWait(filepath.Join(dir, "missing"), to, time.Minute); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing file: %v", err)
+	}
+}
+
+// A copy that something holds when it is to take the place of the running program: the running program gets its name
+// back and the copy is left for the next try.
+func TestSwapGivesTheRunningProgramBackWhenTheCopyIsHeld(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "timevault.exe")
+	writeFile(t, exe, []byte("old"))
+	next := NextPath(exe)
+	writeFile(t, next, []byte("new"))
+	hold(t, next)
+	shortWaits(t, 300*time.Millisecond)
+
+	if _, err := Swap(exe, next, "0.1.7"); err == nil || !strings.Contains(err.Error(), "put the new program in place") {
+		t.Fatalf("Swap = %v", err)
+	}
+	if got := readFile(t, exe); got != "old" {
+		t.Errorf("the program is %q, want the old one back", got)
+	}
+	if exists(PreviousPath(exe, "0.1.7")) {
+		t.Error("a kept copy was left")
+	}
+}
+
+func TestMatchesTellsTheProgramOfAManifest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "timevault.new.exe")
+	writeFile(t, path, []byte("new"))
+	m := Manifest{SHA256: sum([]byte("new")), Size: 3}
+	if !Matches(path, m) {
+		t.Error("the program of the manifest is not taken for it")
+	}
+	hold(t, path)
+	if !Matches(path, m) {
+		t.Error("a program that something holds cannot be read")
+	}
+	for name, other := range map[string]Manifest{"another size": {SHA256: m.SHA256, Size: 4}, "another hash": {SHA256: sum([]byte("old")), Size: 3}} {
+		if Matches(path, other) {
+			t.Errorf("a program of %s is taken for the one of the manifest", name)
+		}
+	}
+	if Matches(path+".missing", m) {
+		t.Error("a program that is not there is taken for the one of the manifest")
+	}
+}
+
 func TestPruneOldKeepsTheNewestCopies(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "timevault.exe")

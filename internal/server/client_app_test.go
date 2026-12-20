@@ -417,7 +417,17 @@ func TestTheProgramOnAComputerTakesTheSignedReleaseOfItsHost(t *testing.T) {
 	untouched("an older host")
 	signOut(p)
 
-	// The signed release of the host, over http.
+	// The signed release of the host, over http, while something holds the program that was downloaded: a virus scanner or a
+	// folder window lets it be read, but not renamed.
+	staged := update.StagedPath(exe)
+	if raw, err := os.ReadFile(offered); err != nil || os.WriteFile(staged, raw, 0o755) != nil {
+		t.Fatal("the program could not be staged")
+	}
+	held, err := os.Open(staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
 	_, store = signIn("1.0.0", keys)
 	deadline := time.Now().Add(20 * time.Second)
 	for restarts.Load() == 0 {

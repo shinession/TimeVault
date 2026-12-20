@@ -95,16 +95,22 @@ type Update struct {
 
 // pending is the release the updater is working towards.
 type pending struct {
-	m    Manifest
-	path string
+	m Manifest
+	// path is the staged program (StagedPath); next is the copy of it that takes the place of the running program
+	// (PrepareNext), made once the program was examined.
+	path, next string
 	// staged: the program is on disk with the size and the hash of the manifest.
 	staged bool
 	// ready: it was examined and the job runner is drained.
 	ready bool
 	// bad is why this release is not tried again until the manifest changes: the program is not the version the
-	// manifest says, or it could not be put in place.
-	bad   string
-	since time.Time
+	// manifest says. A program that could not be put in place is not bad: it is examined again and tried again at the next
+	// look, because what was in the way (a virus scanner, a folder window, a right) can go away.
+	bad string
+	// installFailed: it could not be put in place the last time. Until it can, the same failure is logged and audited once,
+	// and not at every look.
+	installFailed bool
+	since         time.Time
 	// announced: the download of this release has been logged once.
 	announced bool
 }
@@ -204,12 +210,8 @@ func (u *Updater) Run(ctx context.Context) *Update {
 	}
 }
 
-// removeLeftovers deletes what an earlier run of the service left of a download.
-func (u *Updater) removeLeftovers() {
-	staged := StagedPath(u.o.ExePath)
-	_ = os.Remove(staged)
-	_ = os.Remove(staged + ".part")
-}
+// removeLeftovers deletes what an earlier run of the service left of a download or of an installation.
+func (u *Updater) removeLeftovers() { RemoveLeftovers(u.o.ExePath) }
 
 func (u *Updater) setState(s State) {
 	u.mu.Lock()
@@ -280,7 +282,7 @@ func (u *Updater) record(ctx context.Context, e Event) {
 func (u *Updater) check(ctx context.Context) {
 	u.failed = false
 	defer func() {
-		if !u.failed {
+		if !u.failed && (u.pending == nil || !u.pending.installFailed) {
 			u.mu.Lock()
 			u.lastFailure = ""
 			u.mu.Unlock()
@@ -304,6 +306,8 @@ func (u *Updater) check(ctx context.Context) {
 
 	if SameVersion(m.LatestVersion, u.o.Current) {
 		u.cancel(ctx)
+		// A staged program that something still held when the update went through, or at the start, goes now.
+		u.removeLeftovers()
 		u.mu.Lock()
 		u.st.State, u.st.LastError = StateIdle, ""
 		u.mu.Unlock()
@@ -364,6 +368,16 @@ func (u *Updater) stage(ctx context.Context, p *pending) {
 		u.fail(ctx, "program", err)
 		return
 	}
+	// The copy is made before the job runner is drained: a virus scanner may be waited for.
+	next, err := PrepareNext(u.o.ExePath, p.path, p.m.SHA256)
+	if err != nil {
+		if errors.Is(err, ErrMismatch) || errors.Is(err, os.ErrNotExist) {
+			p.staged = false // the staged program changed or went away after it was examined: it is downloaded again
+		}
+		u.fail(ctx, "install", fmt.Errorf("the new program could not be made ready to be put in place, it is tried again at the next look: %w", err))
+		return
+	}
+	p.next = next
 	u.o.Drainer.Drain()
 	p.ready, p.since = true, u.o.Now()
 	u.mu.Lock()
@@ -372,8 +386,10 @@ func (u *Updater) stage(ctx context.Context, p *pending) {
 	u.mu.Unlock()
 	u.o.Log.Info("automatic update: the new version is ready; no job is taken any more, and the service restarts when the running jobs are through",
 		"running", u.o.Current, "released", p.m.LatestVersion, "running_jobs", u.o.Drainer.Running())
-	u.record(ctx, Event{Stage: "staged", OK: true, From: u.o.Current, To: p.m.LatestVersion,
-		Detail: map[string]any{"sha256": p.m.SHA256, "size": p.m.Size}})
+	if !p.installFailed {
+		u.record(ctx, Event{Stage: "staged", OK: true, From: u.o.Current, To: p.m.LatestVersion,
+			Detail: map[string]any{"sha256": p.m.SHA256, "size": p.m.Size}})
+	}
 }
 
 // dropPending forgets the release that was being worked on and deletes its program; when it had drained the job
@@ -384,8 +400,7 @@ func (u *Updater) dropPending() {
 	if p == nil {
 		return
 	}
-	_ = os.Remove(p.path)
-	_ = os.Remove(p.path + ".part")
+	u.removeLeftovers()
 	if p.ready {
 		u.mu.Lock()
 		u.ready = false
@@ -410,21 +425,24 @@ func (u *Updater) cancel(ctx context.Context) {
 }
 
 // apply puts the new program in place. Nothing runs any more, so this is the moment; when it does not work the jobs
-// are taken again and the service goes on as it is.
+// are taken again and the service goes on as it is. The release is examined again, its copy made again and the
+// installation tried again at the next look.
 func (u *Updater) apply(ctx context.Context) (*Update, bool) {
 	p := u.pending
 	u.setState(StateApplying)
-	previous, err := Swap(u.o.ExePath, p.path, u.o.Current)
+	previous, err := Swap(u.o.ExePath, p.next, u.o.Current)
 	if err != nil {
-		p.bad = "the new program could not be put in place: " + err.Error()
-		p.ready = false
+		p.ready, p.installFailed = false, true
 		u.mu.Lock()
 		u.ready = false
 		u.mu.Unlock()
 		u.o.Drainer.Resume()
-		u.fail(ctx, "install", errors.New(p.bad))
+		u.fail(ctx, "install", fmt.Errorf("the new program could not be put in place, it is tried again at the next look: %w", err))
 		return nil, false
 	}
+	// The copy took the place of the running program; the staged file is not needed any more (when something still holds
+	// it, the new program removes it at its start or at a later look).
+	_ = os.Remove(p.path)
 	waited := u.o.Now().Sub(p.since)
 	if err := WriteMarker(u.o.ExePath, Marker{From: u.o.Current, To: p.m.LatestVersion, SHA256: p.m.SHA256, At: u.o.Now(), WaitedSeconds: int64(waited.Seconds())}); err != nil {
 		u.o.Log.Warn("automatic update: the note for the new program could not be written", "error", err)

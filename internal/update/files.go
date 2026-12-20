@@ -26,6 +26,11 @@ func StagedPath(exe string) string { return withSuffix(exe, ".new") }
 // PreviousPath is where the program of a version is kept when a newer one takes its place.
 func PreviousPath(exe, version string) string { return withSuffix(exe, ".old-"+safeName(version)) }
 
+// NextPath is where the copy of the staged program waits for the moment it takes the place of the running one. It is
+// not a ".exe", so a folder window (Explorer, also one that shows the folder over a share) does not open it to read its
+// icon, and it is there for a moment only.
+func NextPath(exe string) string { return strings.TrimSuffix(exe, filepath.Ext(exe)) + ".next" }
+
 func withSuffix(exe, suffix string) string {
 	ext := filepath.Ext(exe)
 	return strings.TrimSuffix(exe, ext) + suffix + ext
@@ -102,46 +107,137 @@ func Download(ctx context.Context, src Source, m Manifest, dest string) error {
 	case hex.EncodeToString(sum.Sum(nil)) != m.SHA256:
 		return fail(fmt.Errorf("%w: its sha256 is not the one of the manifest", ErrMismatch))
 	}
-	if err := renameRetry(part, dest); err != nil {
+	// A virus scanner looks at a new program when it is closed, and is waited for.
+	if err := renameWait(part, dest, freeWait); err != nil {
 		return fail(fmt.Errorf("write the program: %w", err))
 	}
 	return nil
 }
 
-// renameRetry renames a file. A virus scanner or the search indexer may hold a new file for a moment, which Windows
-// reports as an error, so a failure is tried again a few times.
-func renameRetry(from, to string) error {
-	var err error
-	for i := 0; i < 5; i++ {
-		if err = os.Rename(from, to); err == nil || errors.Is(err, os.ErrNotExist) {
+// renameRetry renames a small file of the updater's own. A virus scanner or the search indexer may hold a new file for
+// a moment, which Windows reports as an error, so a failure is tried again for a second.
+func renameRetry(from, to string) error { return renameWait(from, to, time.Second) }
+
+var (
+	// freeWait is how long a new file that something else holds is waited for while the service works as usual: a
+	// virus scanner may look at a new program for some seconds before it lets it be renamed.
+	freeWait = 30 * time.Second
+	// swapWait is how long Swap waits for a file that something else holds. It runs while no job is
+	// taken, so it is short; the files it renames were free a moment before.
+	swapWait = 5 * time.Second
+)
+
+// renameWait renames a file, trying again for up to wait while Windows refuses it. A file that is missing is not waited
+// for.
+func renameWait(from, to string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		err := os.Rename(from, to)
+		if err == nil || errors.Is(err, os.ErrNotExist) || time.Now().After(deadline) {
 			return err
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return err
 }
 
-// Swap puts the staged program where the running one is. The running program is renamed (Windows lets a running
-// program be renamed but neither overwritten nor deleted), kept under PreviousPath for a manual way back, and the
-// staged one takes its name. When that fails the running program gets its name back, so nothing changes.
-func Swap(exe, staged, currentVersion string) (previous string, err error) {
+// PrepareNext makes the file that takes the place of the running program: a copy of the staged program at NextPath,
+// checked against sum, the sha256 of the manifest. It runs once the release has been examined, while the service works
+// as usual.
+//
+// It is a copy and not the staged file itself because whatever looked at the staged program after its download (a
+// virus scanner, a folder window that reads the icon of a new program, also over a share) may hold it, and Windows
+// refuses to rename a file that is held that way for as long as it is held, while it still lets it be read. The copy is
+// written to a file of its own name plus ".part" and renamed, which also shows that nothing holds it: a virus scanner
+// looks at a new file when it is closed, and is waited for.
+func PrepareNext(exe, staged, sum string) (string, error) {
+	next := NextPath(exe)
+	part := next + ".part"
+	_ = os.Remove(next)
+	_ = os.Remove(part)
+	if err := copyChecked(staged, part, sum); err != nil {
+		_ = os.Remove(part)
+		return "", fmt.Errorf("copy the new program: %w", err)
+	}
+	if err := renameWait(part, next, freeWait); err != nil {
+		_ = os.Remove(part)
+		return "", fmt.Errorf("get the copy of the new program ready: %w", err)
+	}
+	return next, nil
+}
+
+// Swap puts the program at next (see PrepareNext) where the running one is. The running program is renamed (Windows
+// lets a running program be renamed but neither overwritten nor deleted), kept under PreviousPath for a manual way back,
+// and next takes its name. When that fails the running program gets its name back, so nothing changes.
+func Swap(exe, next, currentVersion string) (previous string, err error) {
 	previous = PreviousPath(exe, currentVersion)
 	if err := os.Remove(previous); err != nil && !errors.Is(err, os.ErrNotExist) {
 		// An older copy of this very version is still in use (the launcher that was started from it runs on): it
 		// stays, and this one gets a name of its own.
 		previous = PreviousPath(exe, currentVersion+"-"+time.Now().UTC().Format("20060102T150405"))
 	}
-	if err := renameRetry(exe, previous); err != nil {
+	if err := renameWait(exe, previous, swapWait); err != nil {
 		return "", fmt.Errorf("move the running program aside: %w", err)
 	}
-	if err := renameRetry(staged, exe); err != nil {
-		if back := renameRetry(previous, exe); back != nil {
+	if err := renameWait(next, exe, swapWait); err != nil {
+		if back := renameWait(previous, exe, swapWait); back != nil {
 			return "", fmt.Errorf("put the new program in place: %v; and the running program could not be put back: %w", err, back)
 		}
 		return "", fmt.Errorf("put the new program in place: %w", err)
 	}
 	pruneOld(exe, 3)
 	return previous, nil
+}
+
+// copyChecked copies a file and makes sure that what was copied has the sha256 want. The source is only read, which
+// Windows allows while a virus scanner or a folder window holds it.
+func copyChecked(from, to, want string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	_, copyErr := io.Copy(io.MultiWriter(out, h), in)
+	if closeErr := out.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		return copyErr
+	}
+	if hex.EncodeToString(h.Sum(nil)) != want {
+		return fmt.Errorf("%w: the staged program has changed since it was downloaded", ErrMismatch)
+	}
+	return nil
+}
+
+// Matches says whether the file at path is the program of a manifest: it has its size and its sha256. A program that was
+// downloaded but could not be put in place is used again when it is.
+func Matches(path string, m Manifest) bool {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() != m.Size {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return err == nil && hex.EncodeToString(h.Sum(nil)) == m.SHA256
+}
+
+// RemoveLeftovers deletes what an earlier run of the program at exe left of a download or of an installation. Something
+// that is still held stays for the next time.
+func RemoveLeftovers(exe string) {
+	staged, next := StagedPath(exe), NextPath(exe)
+	for _, path := range []string{staged, staged + ".part", next, next + ".part"} {
+		_ = os.Remove(path)
+	}
 }
 
 // pruneOld deletes the oldest kept programs, keeping the newest keep of them. A program that is still running (the

@@ -6,6 +6,8 @@ Accepted for 0.1.8 (2026-11-18). Adds a way to deploy and to start the program; 
 
 **Update, 1.0.1.** The settings that this record names as `TIMEVAULT_*` variables (`TIMEVAULT_UPDATE_URL`, `TIMEVAULT_UPDATE_INTERVAL`, `TIMEVAULT_UPDATE_RESTART`, `TIMEVAULT_SERVER_HOST`) are Site settings now ([0017](./0017-site-settings-in-the-database.md)): `update_url`, `update_interval`, `update_restart` and `server_host`. `TIMEVAULT_AUTO_MIGRATE` stays in `.env`. The restart of the update is also what a restart for the Site settings uses, and `check-config` checks the bootstrap settings only. A server that updates itself from 1.0.0 to 1.0.1 has no `update_url` afterwards until the administrator enters it. The record is left as it was written.
 
+**Update, 1.5.2.** Step 5 of the decision changed after an update of 1.5.1 that was not put in place on a server (2026-12-20): something held `timevault.new.exe` right after it was examined (a virus scanner, or a folder window that reads the icon of a new program, also over a share), Windows refuses to rename a file that is held, and the release was not tried again until the service was restarted. Now a **copy** of the examined program, `timevault.next` (checked against the hash of the manifest again), takes the place of the running one, because a held file can still be read; it is made before the job runner is drained. And an installation that fails is **tried again at the next look**, without a new download, and said once. The clients of [0021](./0021-clients-on-peoples-computers.md) use the same code.
+
 ## Context
 
 - Up to 0.1.7 a new version was deployed by hand: build `timevault-server.exe`, stop the service, copy the file to the server, start it. There was no continuous delivery, and nobody said when a copy had gone wrong (a half-copied file, an old number, the wrong file).
@@ -70,6 +72,8 @@ Accepted for 0.1.8 (2026-11-18). Adds a way to deploy and to start the program; 
 于 2026-11-18 在 0.1.8 中被接受。增加了一种部署和启动程序的方式；路由、账号、权限和数据保持不变。设置放在哪里依赖 [0006](./0006-settings-in-env-and-database-and-scheduled-backups.md)，任务和调度器的行为依赖 [0010](./0010-version-limit-and-garbage-collection.md) 和 [0011](./0011-staggered-scheduler-and-change-probe.md)。
 
 **更新，1.0.1 版。** 本记录中以 `TIMEVAULT_*` 变量命名的设置（`TIMEVAULT_UPDATE_URL`、`TIMEVAULT_UPDATE_INTERVAL`、`TIMEVAULT_UPDATE_RESTART`、`TIMEVAULT_SERVER_HOST`），现在都是站点设置（[0017](./0017-site-settings-in-the-database.md)）：`update_url`、`update_interval`、`update_restart` 和 `server_host`。`TIMEVAULT_AUTO_MIGRATE` 仍留在 `.env` 中。更新所用的重启，也是为站点设置而重启时所用的那个，而 `check-config` 只检查引导设置。从 1.0.0 自己更新到 1.0.1 的服务器，之后没有 `update_url`，直到管理员重新填写它。本记录保持原样。
+
+**更新，1.5.2 版。** 1.5.1 的一次更新没能在某台服务器上安装之后（2026-12-20），决定中的第 5 步有了改变：`timevault.new.exe` 刚检查完就被别的程序占用（病毒扫描程序，或读取新程序图标的文件夹窗口，通过共享打开的也算），Windows 不允许重命名被占用的文件，而且在服务重启之前不会再尝试该发布。现在由检查过的程序的一份**副本** `timevault.next`（再次按清单的哈希核对）取代正在运行的程序，因为被占用的文件仍然可以读取；副本在任务运行器停止取任务之前制作。安装失败后会**在下次查看时再试**，不重新下载，并且只报告一次。[0021](./0021-clients-on-peoples-computers.md) 的客户端使用同一段代码。
 
 ## 背景
 

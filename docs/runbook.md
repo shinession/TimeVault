@@ -395,7 +395,7 @@ cd <repository folder>
 
 **What happens when a release is published.**
 
-1. At the next look (within the interval, at once when an administrator presses **Check now** or calls `POST /api/v1/update/check`, and 10 seconds after the start) the service finds a version that is not the running one. It downloads the program to `timevault.new.exe`, checks its size and sha256, and runs it with `version` (it must print the version of the manifest) and `check-config` (it must accept the settings of this service).
+1. At the next look (within the interval, at once when an administrator presses **Check now** or calls `POST /api/v1/update/check`, and 10 seconds after the start) the service finds a version that is not the running one. It downloads the program to `timevault.new.exe`, checks its size and sha256, and runs it with `version` (it must print the version of the manifest) and `check-config` (it must accept the settings of this service). Since 1.5.2 it then makes a copy of it, `timevault.next`, which takes the place of the running program: a virus scanner or an open folder window may hold `timevault.new.exe`, which does not matter any more.
 2. It stops taking jobs: the Settings page says **Waiting for the running jobs** with their number, and every signed-in account sees a notice under the header (_Version 1.0.1 will be installed as soon as the running jobs have finished. New jobs wait until then._). The jobs that run finish; new ones, also those of the scheduler, wait in the queue. There is no time limit.
 3. With no job running, it renames the running `timevault.exe` to `timevault.old-<version>.exe`, puts the new file at the name `timevault.exe`, writes the note, stops the scheduler, the web server and the job runner, and starts the new program. The queued jobs run then.
 4. The new program logs `automatic update: this program has taken over` and writes the audit event; the **Audit** page lists the **Program update** events of the actor `updater` (`staged`, `restart`, `done`, and `cancelled` or `failed`), with no path and no error text in the details (the log of the service has them).
@@ -419,7 +419,7 @@ If the release goes back to the version that runs, the waiting ends and the jobs
 - The update waits for the end of the running jobs without a limit. If a restart cannot wait, stop the service by hand.
 - Versions are compared for equality, not for order.
 - `check-config` checks the settings, not the world (it connects to nothing). A program that passes it can still fail later, for example in a migration: the launcher then ends with the exit code of the program, and the log says why; the old program is still there.
-- Left in the folder of the program: `timevault.new.exe` and `timevault.new.exe.part` (a download in progress; removed at the next start), `timevault.old-<version>.exe` (the newest three; one that is still in use is deleted later), `timevault.exe.update.json` (the note for the new program; deleted when it starts).
+- Left in the folder of the program: `timevault.new.exe`, `timevault.next` and their `.part` files (an update in progress; removed at the next start or look), `timevault.old-<version>.exe` (the newest three; one that is still in use is deleted later), `timevault.exe.update.json` (the note for the new program; deleted when it starts).
 
 ## Pictures of the accounts
 
@@ -682,7 +682,7 @@ The program keeps its data in `%ProgramData%\TimeVault\Client` (only the system 
 | **Problem**: "the program is not the one the manifest describes" | The size or the sha256 of `timevault.exe` is not the one in `timevault.json`: the release is still being copied (it is tried again at every look and resolves itself), or the two files are from different builds, or `package_url` leads to another file. Copy both files again, the manifest last, or run `scripts\release.ps1` again. |
 | **Problem**: "the program of the release says it is version X, but the manifest says Y" | `latest_version` in the manifest is not the version that is in the program (a hand-edited manifest, or a build of sources whose `var version` was not raised). It is not tried again until the manifest changes. Run `scripts\release.ps1`, which takes the version from the program. |
 | **Problem**: "the new program does not accept the settings of this service: …" | `timevault.exe check-config` of the new version refuses the `.env` (a setting that the new version validates more strictly, or one that it requires). Read the reason, change the `.env`; the next look tries again. The service keeps running with the old program meanwhile. |
-| **Problem**: "the new program could not be put in place: … Access is denied" | The account that runs the service cannot rename or create files in the folder of the program, or an antivirus holds the file. Give the account **Modify** on that folder (the start-up log warns about this). The service keeps running with the old program and does not try this release again until the manifest changes or the service is restarted. |
+| **Problem**: "the new program could not be put in place …" | "Access is denied": the account that runs the service cannot rename or create files in the folder of the program; give it **Modify** on that folder (the start-up log warns about this). "being used by another process": something holds a file in that folder. The service keeps running with the old program. Since 1.5.2 it tries again at the next look. **Up to 1.5.1 it does not:** close the folder windows on the folder of the program, also on other computers, and restart the service (**Settings → Site settings → Restart now**). The audit log names only the step (`install`); the whole text is on the Settings page, for administrators, until the restart. |
 | After an update the console window or the scheduled task shows the program as ended, with the exit code 75 | `update_restart` is `exit` and nothing starts the program again. Use `supervise` (the default), or make the service manager restart the program when it ends (NSSM: `AppExit 75 Restart`). |
 | After an update the old program file `timevault.old-<version>.exe` cannot be deleted | With `supervise` the launcher still runs from it (see [Releasing and automatic updates](#releasing-and-automatic-updates)). It is deleted at a later update when the launcher has ended; it can be deleted by hand after the service has been stopped and started again. |
 | The service updated itself back to the newer version after a manual way back | The release folder still has the newer manifest. Put the older release there (or empty `update_url`) before you go back. |
@@ -1090,7 +1090,7 @@ cd <repository folder>
 
 **发布了新版本之后会发生什么。**
 
-1. 在下一次查看时（在间隔之内；管理员点击**立即检查**或调用 `POST /api/v1/update/check` 时立即查看；启动后 10 秒也会查看），服务发现一个不是正在运行的版本。它把程序下载到 `timevault.new.exe`，检查大小和 sha256，并用 `version`（必须输出清单中的版本）和 `check-config`（必须接受本服务的设置）运行它。
+1. 在下一次查看时（在间隔之内；管理员点击**立即检查**或调用 `POST /api/v1/update/check` 时立即查看；启动后 10 秒也会查看），服务发现一个不是正在运行的版本。它把程序下载到 `timevault.new.exe`，检查大小和 sha256，并用 `version`（必须输出清单中的版本）和 `check-config`（必须接受本服务的设置）运行它。自 1.5.2 起，它随后会制作一份副本 `timevault.next`，由副本取代正在运行的程序：病毒扫描程序或打开着的文件夹窗口可能占用 `timevault.new.exe`，现在这已不再有影响。
 2. 它停止取用任务：设置页显示**等待正在运行的任务**及其数量，每个已登录的账号都会在页眉下面看到提示（_版本 1.0.1 将在正在运行的任务结束后安装。新任务会等到那时再开始。_）。正在运行的任务继续运行到结束；新的任务（包括调度器的）在队列中等待。没有时间上限。
 3. 没有任务运行时，它把正在运行的 `timevault.exe` 重命名为 `timevault.old-<版本>.exe`，把新文件放到 `timevault.exe` 这个名字上，写下说明文件，停止调度器、Web 服务器和任务运行器，然后启动新程序。之后排队的任务开始运行。
 4. 新程序在日志中写出 `automatic update: this program has taken over`，并写入审计事件；**审计**页会列出操作者为 `updater` 的**程序更新**事件（`staged`、`restart`、`done`，以及 `cancelled` 或 `failed`），详情中没有路径，也没有错误文本（它们在服务的日志中）。
@@ -1114,7 +1114,7 @@ cd <repository folder>
 - 更新会无限期地等待正在运行的任务结束。如果重启不能等，请手工停止服务。
 - 版本只比较是否相等，不比较先后。
 - `check-config` 检查的是设置，而不是外部环境（它不连接任何东西）。通过它的程序之后仍可能失败，例如在迁移中：这时启动器以程序的退出码结束，原因在日志中；旧程序仍然保留着。
-- 程序所在文件夹中留下的文件：`timevault.new.exe` 和 `timevault.new.exe.part`（正在进行的下载；下次启动时删除）、`timevault.old-<版本>.exe`（最新的三个；仍在使用的那个会在之后删除）、`timevault.exe.update.json`（给新程序的说明文件；它启动时删除）。
+- 程序所在文件夹中留下的文件：`timevault.new.exe`、`timevault.next` 及其 `.part` 文件（正在进行的更新；下次启动或查看时删除）、`timevault.old-<版本>.exe`（最新的三个；仍在使用的那个会在之后删除）、`timevault.exe.update.json`（给新程序的说明文件；它启动时删除）。
 
 ## 账号头像
 
@@ -1377,7 +1377,7 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 | **出现问题**："the program is not the one the manifest describes" | `timevault.exe` 的大小或 sha256 与 `timevault.json` 中的不一致：发布还在复制中（每次查看都会重试，会自行恢复），或者这两个文件来自不同的构建，或者 `package_url` 指向了另一个文件。请重新复制这两个文件（清单最后复制），或再运行一次 `scripts\release.ps1`。 |
 | **出现问题**："the program of the release says it is version X, but the manifest says Y" | 清单中的 `latest_version` 与程序里的版本不一致（手工改过清单，或者构建所用源码中的 `var version` 没有提高）。在清单改变之前不会再试。请运行 `scripts\release.ps1`，它会从程序中取版本号。 |
 | **出现问题**："the new program does not accept the settings of this service: …" | 新版本的 `timevault.exe check-config` 拒绝了 `.env`（新版本对某个设置的检查更严格，或要求了某个设置）。请阅读原因并修改 `.env`；下次查看时会再试。这期间服务继续使用旧程序运行。 |
-| **出现问题**："the new program could not be put in place: … Access is denied" | 运行服务的账号不能在程序所在的文件夹中重命名或创建文件，或者杀毒软件占用了该文件。请给该账号对该文件夹的**修改**权限（启动日志会对此发出警告）。服务继续使用旧程序运行，在清单改变或服务重启之前不会再尝试这个发布。 |
+| **出现问题**："the new program could not be put in place …" | "Access is denied"：运行服务的账号不能在程序所在的文件夹中重命名或创建文件；请给该账号对该文件夹的**修改**权限（启动日志会对此发出警告）。"being used by another process"：该文件夹中的文件被别的程序占用。服务继续使用旧程序运行。自 1.5.2 起，它会在下次查看时再试。**1.5.1 及以前不会：** 请关闭打开着程序所在文件夹的窗口（包括其他电脑上的），然后重启服务（**设置 → 站点设置 → 立即重启**）。审计日志只写明步骤（`install`）；完整的文本在设置页上，只给管理员看，重启后就没有了。 |
 | 更新之后，控制台窗口或计划任务显示程序已结束，退出码为 75 | `update_restart` 为 `exit`，而没有任何东西再次启动程序。请使用 `supervise`（默认值），或者让服务管理器在程序结束时重新启动它（NSSM：`AppExit 75 Restart`）。 |
 | 更新之后，旧程序文件 `timevault.old-<版本>.exe` 无法删除 | 使用 `supervise` 时，启动器仍在从它运行（见[发布与自动更新](#发布与自动更新)）。启动器结束之后，它会在以后的某次更新中被删除；在服务停止并重新启动之后，也可以手工删除。 |
 | 手工回退之后，服务又自己更新回了较新的版本 | 发布文件夹里仍然是较新的清单。回退之前请先把较旧的发布放到那里（或者清空 `update_url`）。 |

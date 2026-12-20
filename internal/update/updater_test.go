@@ -92,6 +92,8 @@ func (s *fakeSource) counts() (manifests, opens int) {
 type fakeChecker struct {
 	mu        sync.Mutex
 	configErr error
+	// onConfig, when set, is called with the program that is examined last.
+	onConfig func(program string)
 }
 
 func (c *fakeChecker) Version(_ context.Context, program string) (string, error) {
@@ -102,9 +104,12 @@ func (c *fakeChecker) Version(_ context.Context, program string) (string, error)
 	return strings.TrimPrefix(string(data), "timevault "), nil
 }
 
-func (c *fakeChecker) Config(context.Context, string) error {
+func (c *fakeChecker) Config(_ context.Context, program string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.onConfig != nil {
+		c.onConfig(program)
+	}
 	return c.configErr
 }
 
@@ -463,37 +468,117 @@ func TestAStagedProgramThatWasRemovedIsDownloadedAgain(t *testing.T) {
 	}
 }
 
-func TestAFailedInstallationTakesJobsAgainAndIsNotRepeated(t *testing.T) {
+// An installation that fails gives the jobs back at once, and the release is tried again at the next look, without
+// downloading it again: what was in the way (a virus scanner, a folder window, a right) can go away. Until 1.5.1 the
+// release was not tried again before the service was restarted by hand.
+func TestAFailedInstallationTakesJobsAgainAndIsTriedAgainAtTheNextLook(t *testing.T) {
 	r := newRig(t)
 	r.src.release("0.1.8")
-	r.u.check(bg)
-	if err := os.Remove(r.staged()); err != nil { // the new program cannot be moved any more
-		t.Fatal(err)
+	next := NextPath(r.exe)
+	fail := func() {
+		t.Helper()
+		r.u.check(bg)
+		if got := readFile(t, next); got != "timevault 0.1.8" {
+			t.Fatalf("the copy that takes the place of the running program is %q, want it made when the release is ready", got)
+		}
+		if err := os.Remove(next); err != nil { // the copy cannot be moved any more
+			t.Fatal(err)
+		}
+		if up, ok := r.u.apply(bg); ok || up != nil {
+			t.Fatalf("apply = %v, %v", up, ok)
+		}
 	}
-
-	if up, ok := r.u.apply(bg); ok || up != nil {
-		t.Fatalf("apply = %v, %v", up, ok)
-	}
+	fail()
 	if got := readFile(t, r.exe); got != "timevault 0.1.7" {
 		t.Errorf("the program is %q, want the running one back", got)
+	}
+	if exists(PreviousPath(r.exe, "0.1.7")) {
+		t.Error("a kept copy of the running program was left")
 	}
 	if draining, _, resumes := r.drain.state(); draining || resumes != 1 {
 		t.Errorf("draining = %v, resumes = %d", draining, resumes)
 	}
-	if st := r.u.Status(); st.State != StateError || !strings.Contains(st.LastError, "put in place") || st.Waiting != 0 {
+	if st := r.u.Status(); st.State != StateError || !strings.Contains(st.LastError, "put in place, it is tried again at the next look") || st.Waiting != 0 {
 		t.Fatalf("status = %+v", st)
 	}
-	if r.rec.stages() != "staged,failed" {
-		t.Errorf("events: %s", r.rec.stages())
+
+	// The same thing is in the way at the next looks: it is tried each time, and said once.
+	_, opens := r.src.counts()
+	fail()
+	fail()
+	if got := r.rec.stages(); got != "staged,failed" {
+		t.Errorf("events: %s; want the failure once", got)
+	}
+	if draining, drains, resumes := r.drain.state(); draining || drains != 3 || resumes != 3 {
+		t.Errorf("draining = %v, drains = %d, resumes = %d", draining, drains, resumes)
 	}
 
-	_, opens := r.src.counts()
+	// Nothing is in the way any more.
 	r.u.check(bg)
+	if st := r.u.Status(); st.State != StateWaiting || st.LastError != "" {
+		t.Fatalf("after the next look: status = %+v", st)
+	}
+	up, ok := r.u.apply(bg)
+	if !ok || up == nil || up.To != "0.1.8" {
+		t.Fatalf("the last try: apply = %+v, %v", up, ok)
+	}
+	if got := readFile(t, r.exe); got != "timevault 0.1.8" {
+		t.Errorf("the program is %q", got)
+	}
 	if _, again := r.src.counts(); again != opens {
 		t.Error("the release was downloaded again")
 	}
-	if _, drains, _ := r.drain.state(); drains != 1 {
-		t.Errorf("the runner was drained again (%d)", drains)
+	if exists(r.staged()) || exists(next) {
+		t.Error("the staged program or its copy is still there")
+	}
+	if got := r.rec.stages(); got != "staged,failed,restart" {
+		t.Errorf("events: %s", got)
+	}
+}
+
+// What holds the staged program, for as long as it likes, is not in the way.
+func TestAnUpdateGoesThroughWhileTheStagedProgramIsHeld(t *testing.T) {
+	r := newRig(t)
+	r.src.release("0.1.8")
+	r.chk.onConfig = func(program string) { hold(t, program) } // it begins when the program was run
+	r.u.check(bg)
+	if up, ok := r.u.apply(bg); !ok || up.To != "0.1.8" {
+		t.Fatalf("apply = %+v, %v; status %+v", up, ok, r.u.Status())
+	}
+	if got := readFile(t, r.exe); got != "timevault 0.1.8" {
+		t.Errorf("the program is %q", got)
+	}
+}
+
+// A staged program that changed after it was downloaded (a virus scanner that cleaned it, a hand that replaced it) is
+// not made ready, and no job waits for it: it is downloaded and examined again at the next look.
+func TestAStagedProgramThatChangedAfterItsDownloadIsDownloadedAgain(t *testing.T) {
+	r := newRig(t)
+	r.src.release("0.1.8")
+	r.chk.onConfig = func(program string) { writeFile(t, program, []byte("TIMEVAULT 0.1.8")) } // same size, other bytes
+	r.u.check(bg)
+	st := r.u.Status()
+	if st.State != StateError || !strings.Contains(st.LastError, "made ready") || !strings.Contains(st.LastError, "changed since it was downloaded") {
+		t.Fatalf("status = %+v", st)
+	}
+	if _, drains, _ := r.drain.state(); drains != 0 {
+		t.Errorf("the runner was drained (%d) for a program that is not ready", drains)
+	}
+	if exists(NextPath(r.exe)) || exists(NextPath(r.exe)+".part") {
+		t.Error("a copy of a program that changed was left")
+	}
+
+	_, opens := r.src.counts()
+	r.chk.onConfig = nil
+	r.u.check(bg)
+	if _, again := r.src.counts(); again != opens+1 {
+		t.Errorf("downloads = %d, want one more than %d", again, opens)
+	}
+	if up, ok := r.u.apply(bg); !ok || up == nil {
+		t.Fatalf("apply = %+v, %v", up, ok)
+	}
+	if got := readFile(t, r.exe); got != "timevault 0.1.8" {
+		t.Errorf("the program is %q", got)
 	}
 }
 
@@ -559,18 +644,26 @@ func TestCheckNowDoesNotWaitForTheInterval(t *testing.T) {
 
 func TestRunRemovesWhatAnEarlierRunLeftOfADownload(t *testing.T) {
 	r := newRig(t)
-	writeFile(t, r.staged(), []byte("left"))
-	writeFile(t, r.staged()+".part", []byte("left"))
+	left := []string{r.staged(), r.staged() + ".part", NextPath(r.exe), NextPath(r.exe) + ".part"}
+	for _, path := range left {
+		writeFile(t, path, []byte("left"))
+	}
 	ctx, cancel := context.WithCancel(bg)
 	done := make(chan *Update, 1)
 	go func() { done <- r.u.Run(ctx) }()
 	waitFor(t, "the leftovers to be removed", func() bool {
-		_, a := os.Stat(r.staged())
-		_, b := os.Stat(r.staged() + ".part")
-		return errors.Is(a, fs.ErrNotExist) && errors.Is(b, fs.ErrNotExist)
+		for _, path := range left {
+			if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+				return false
+			}
+		}
+		return true
 	})
 	cancel()
 	<-done
+	if got := readFile(t, r.exe); got != "timevault 0.1.7" {
+		t.Errorf("the running program is %q", got)
+	}
 }
 
 func TestTheAuditDetailsHoldNoPathAndNoErrorText(t *testing.T) {

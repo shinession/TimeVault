@@ -225,6 +225,8 @@ Not verified in 1.5.0: the client program on a real computer (administrator righ
 
 Not verified in 1.5.1: the client program on a real computer (as in 1.5.0), so neither the scheduled task at work nor an update on a real computer; a file that OneDrive really keeps in the cloud (this computer has none); a real NAS; nginx between a computer and its host; the race detector (no C compiler).
 
+**Version 1.5.2.** An update that something holds (2026-12-20, after 1.5.1 was not put in place on one of two servers). Verified on the development computer with the real programs and a scratch database: while another process held `timevault.new.exe` (reading, without sharing the right to delete), 1.5.1 gave an update up with the failure of that server, and 1.5.2 updated itself, the file still held. Automated: the copy, its check, the waits, the next try without a new download and with one record, and the same for the client. Not verified: what held the file on the server; the client on a real computer.
+
 **Version 1.1.0.** Several servers can share one database, each in a schema of its own, and show each other's history (step 1 of [ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md), the read-only part). The limits above stand (backups read the live disk, no VSS, no TLS of its own); nothing here says that the program is ready for production. What was and was not checked:
 
 - **Automated checks.** `gofmt -l` lists nothing, `go build ./...` and `go vet ./...` pass, and `go test ./... -count=1` passes over 22 packages with tests. New: `internal/db` (the move of a catalog between schemas: preview, move and back, every refusal, the rights of a role that may not create schemas, the list of objects against the migrations, the read-only pool and its statement timeout), `internal/cluster` (the register, the reports, offline, not reported yet, another read contract, the readers of the other servers, the hiding of their folders, and that the grants of the runbook are enough for every read of the pages and give nothing more), `cmd/timevault-server` (the commands) and `internal/server` (the pages and the API of a group with two schemas of the test database: what each kind of visitor sees on the other server, what is refused with `501`, the states, and a server that is on its own).
@@ -470,6 +472,8 @@ Not verified in 1.1.0: the pages in a real browser (the tests read the HTML; nob
 - **计划任务：** Windows 接受它的描述（只检查，没有注册）。**发布脚本**给程序签了名，该程序能启动并显示 1.5.1。
 
 1.5.1 中没有验证的内容：客户端程序在真实电脑上的运行（与 1.5.0 相同），因此也没有看到计划任务实际工作，或在真实电脑上的更新；OneDrive 真正只存于云端的文件（这台电脑上没有）；真实的 NAS；电脑与主机之间的 nginx；竞态检测（没有 C 编译器）。
+
+**1.5.2 版。** 被占用的更新（2026-12-20，两台服务器中有一台没能装上 1.5.1 之后）。在开发电脑上用真实的程序和临时数据库验证：另一个进程占用 `timevault.new.exe` 时（读取，但不共享删除权限），1.5.1 放弃了更新，失败情形与那台服务器相同；1.5.2 在文件仍被占用时完成了更新。自动测试：副本及其核对、等待、不重新下载且只记录一次的再次尝试，以及客户端的同样情形。没有验证：那台服务器上究竟是什么占用了文件；客户端在真实电脑上的运行。
 
 **1.1.0 版。** 几台服务器可以共用一个数据库、各用一个 schema，并互相显示对方的历史（[ADR 0019](./adr/0019-several-servers-one-database-one-schema-each.md) 的第 1 步，即只读的部分）。上面的限制依然有效（备份读取在线磁盘、没有 VSS、自身不提供 TLS）；这里没有任何内容表明该程序已经可以用于生产。检查了什么、没有检查什么：
 

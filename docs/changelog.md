@@ -4,6 +4,20 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.5.2
+
+An update that was downloaded and examined could stay undone: on 2026-12-20 one of two servers did not put 1.5.1 in place.
+
+### Fixed
+
+- **A new program that something holds is put in place all the same.** A virus scanner, or a folder window that shows the folder of the program (also over a share), may hold `timevault.new.exe`, and Windows does not let a held file be renamed. A copy of the examined program, `timevault.next`, takes the place of the running one now ([ADR 0014](./adr/0014-self-update-from-a-release-manifest.md)).
+- **An installation that fails is tried again at the next look,** without a new download, and is logged and audited once. Until 1.5.1 the release was given up until the service was restarted.
+- **The client on people's computers** uses the same code. When something is in the way it tries again after 10 minutes and keeps the download, instead of downloading the program again with every sync.
+
+### Upgrading
+
+The update **to** 1.5.2 is still made by the program that runs now. Close the folder windows on the folder of the program while it happens; when it fails, restart the service, and it is tried again.
+
 ## 1.5.1
 
 Faults of the client for people's computers that a review of 1.5.0 found before it was given to anybody, and what was missing from the decisions (client-plan.md, 3.9).
@@ -655,6 +669,20 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.5.2
+
+已经下载并检查过的更新可能一直装不上：2026-12-20，两台服务器中有一台没能装上 1.5.1。
+
+### 修复
+
+- **被占用的新程序现在也能装上。** 病毒扫描程序，或显示程序所在文件夹的窗口（通过共享打开的也算），可能占用 `timevault.new.exe`，而 Windows 不允许重命名被占用的文件。现在由检查过的程序的一份副本 `timevault.next` 取代正在运行的程序（[ADR 0014](./adr/0014-self-update-from-a-release-manifest.md)）。
+- **安装失败后会在下次查看时再试，** 不重新下载，并且在日志和审计中只记录一次。1.5.1 及以前会放弃该发布，直到服务重启。
+- **个人电脑上的客户端**使用同一段代码。有东西妨碍时，它会保留下载的文件并在 10 分钟后再试，而不是每次同步都重新下载。
+
+### 升级
+
+更新**到** 1.5.2 这一步仍由现在运行的程序完成。更新期间请关闭打开着程序所在文件夹的窗口；如果失败，重启服务后会再试。
 
 ## 1.5.1
 

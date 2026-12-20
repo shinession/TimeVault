@@ -12,7 +12,7 @@ import (
 )
 
 // ProgramSource is the program that the host offers to its computers, as an update.Source: the computer downloads it with
-// update.Download, which checks its size and SHA-256, and puts it in place with update.Swap (docs/client-plan.md, 3.7).
+// update.Download, which checks its size and SHA-256, and puts a copy of it in place with update.PrepareNext and update.Swap (docs/client-plan.md, 3.7).
 type ProgramSource struct {
 	Conn *Conn
 }
