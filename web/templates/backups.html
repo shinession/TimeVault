@@ -96,7 +96,8 @@
           <td class="num">{{if .SkippedCount}}<span class="tv-chip tv-chip-warn">{{.SkippedCount}}</span>{{else}}0{{end}}</td>
           <td>{{if eq .State "committed"}}<span class="tv-chip tv-chip-{{.Verification}}">{{$.VerifyLabel .Verification}}</span>{{if .Partial}} <span class="tv-chip tv-chip-warn" title="{{$.T "points.partial_hint"}}">{{$.T "points.partial"}}</span>{{end}}{{else}}-{{end}}</td>
           <td class="tv-actions">
-            {{if and (eq .State "committed") $card.CanBackup}}
+            {{/* A verification runs on this server only: the folders of a computer are not verified from the pages. */}}
+            {{if and (eq .State "committed") $card.CanBackup (not $.ScopeActs)}}
             <a class="tv-btn tv-btn-small tv-btn-ghost" href="{{url "/history" "source" .SourceID "server" $.Scope "point" .ID}}">{{$.T "points.browse"}}</a>
             <form method="post" action="{{url "/backups/verify"}}" class="tv-inline-form">
               {{template "csrf" $}}

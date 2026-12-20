@@ -661,6 +661,8 @@ func classify(err error) (int, string) {
 		return http.StatusServiceUnavailable, "errors.peer_not_callable"
 	case errors.Is(err, cluster.ErrNoKey):
 		return http.StatusServiceUnavailable, "errors.peer_no_key"
+	case errors.Is(err, errClientLive):
+		return http.StatusConflict, "errors.client_live"
 	case errors.Is(err, cluster.ErrPeerBusy):
 		return http.StatusServiceUnavailable, "errors.peer_busy"
 	case errors.Is(err, cluster.ErrPeerUnreachable):

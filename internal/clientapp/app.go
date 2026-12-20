@@ -43,10 +43,14 @@ type Options struct {
 	Snapshot func(ctx context.Context, root string) (backup.Snapshot, error)
 	// Update replaces the program with the one the host offers (SelfUpdate); nil: no update. Restart is called when it
 	// did: the program ends and starts again; it must return at once.
-	Update    func(ctx context.Context, src update.Source, version string) error
-	Restart   func()
-	Autostart Autostart
-	Log       *slog.Logger
+	Update  func(ctx context.Context, src update.Source, version string) error
+	Restart func()
+	// InsecureUpdates takes the program of a host that is reached with http too. The program runs with administrator
+	// rights and is checked only against the hash that the same host gives, so anybody on the way could replace it: only
+	// tests set this. Without it a host reached with http is not updated from (View.UpdateBlocked).
+	InsecureUpdates bool
+	Autostart       Autostart
+	Log             *slog.Logger
 	// OnChange is called when the View changed; it must return at once.
 	OnChange func()
 	// RunnerRetry is how long the runner waits after the host could not be reached; 0 means a minute.
@@ -102,14 +106,17 @@ type View struct {
 	Busy    string   `json:"busy,omitempty"`
 	Message *Message `json:"message,omitempty"`
 	// SSO is set while a single sign-on waits for the browser.
-	SSO                *SSOView      `json:"sso,omitempty"`
-	RestoreRoot        string        `json:"restore_root"`
-	Snapshots          bool          `json:"snapshots"`
-	Autostart          bool          `json:"autostart"`
-	AutostartAvailable bool          `json:"autostart_available"`
-	TookOver           bool          `json:"took_over"`
-	Language           string        `json:"language"`
-	Status             client.Status `json:"status"`
+	SSO                *SSOView `json:"sso,omitempty"`
+	RestoreRoot        string   `json:"restore_root"`
+	Snapshots          bool     `json:"snapshots"`
+	Autostart          bool     `json:"autostart"`
+	AutostartAvailable bool     `json:"autostart_available"`
+	TookOver           bool     `json:"took_over"`
+	// UpdateBlocked: the host runs another version, and this program does not take it because the host is reached with
+	// http; the IT department installs the new version.
+	UpdateBlocked bool          `json:"update_blocked"`
+	Language      string        `json:"language"`
+	Status        client.Status `json:"status"`
 	// Seq changes with every change of the view.
 	Seq uint64 `json:"seq"`
 }
@@ -204,9 +211,13 @@ func (a *App) startRunner() {
 	if s.Snapshots {
 		snapshot = a.o.Snapshot
 	}
+	upd := a.o.Update
+	if !a.updatesFrom(s.Host) {
+		upd = nil
+	}
 	r := client.NewRunner(client.RunnerConfig{
 		Conn: a.conn(s), Version: a.o.Version, Computer: a.o.Computer, RestoreRoot: a.restoreRoot, Snapshot: snapshot,
-		Schedule: a.o.Store, Update: a.o.Update, OnChange: a.changed, Log: a.log, Retry: a.o.RunnerRetry,
+		Schedule: a.o.Store, Update: upd, OnChange: a.changed, Log: a.log, Retry: a.o.RunnerRetry,
 	})
 	ctx, cancel := context.WithCancel(a.ctx)
 	done := make(chan struct{})
@@ -297,7 +308,13 @@ func (a *App) View() View {
 	if v.Status.Sources == nil {
 		v.Status.Sources = []clientapi.Source{}
 	}
+	v.UpdateBlocked = v.Status.HostVersion != "" && !update.SameVersion(v.Status.HostVersion, a.o.Version) && !a.updatesFrom(s.Host)
 	return v
+}
+
+// updatesFrom says whether the program takes the program of a host: only one reached with https (InsecureUpdates aside).
+func (a *App) updatesFrom(host string) bool {
+	return a.o.Update != nil && (a.o.InsecureUpdates || strings.HasPrefix(strings.ToLower(host), "https://"))
 }
 
 // errBusy: another action of the window runs.

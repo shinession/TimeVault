@@ -4,6 +4,31 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.4.0
+
+People's computers can be backed up to a server of the group, with the client that is the server's own program ([ADR 0021](./adr/0021-clients-on-peoples-computers.md)), and large files of the computers are stored in pieces ([ADR 0022](./adr/0022-large-files-are-stored-in-pieces.md)). Live view, search and an immediate "Back up now" of a computer follow in 1.5.0.
+
+### Added
+
+- **The client.** `timevault-server.exe` started without a command and without any setting of a server, or with `timevault-server client`, is the program on a person's computer: an icon in the notification area and a window in English and Chinese (it needs the Microsoft Edge WebView2 Runtime). It needs administrator rights (a member of the local administrators is asked by Windows; anybody else gets a message), starts with Windows by the scheduled task `TimeVault\Client`, signs in with the Windows account or the employee ID and password, keeps a list of folders with their schedule and limits, backs them up, runs the restores asked for on the pages into its restore folder, and can take over the backups of an old computer of the same person. Its data is in `%ProgramData%\TimeVault\Client`, with the sign-in sealed by DPAPI.
+- **Hosts.** A server in the register with `TIMEVAULT_CLIENT_ROOT` keeps clients: for each computer a schema `tv_pc_<name>`, a repository folder (or the computer's own shared folder for the content), its jobs, its catalog, its content within the limit of space of the account, and a maintenance every 6 hours (old versions, deleted files, sweep, space). The protocol is below `/api/client/v1/` (see api.md).
+- **The Computers page** for administrators (`/clients`, `GET /api/v1/clients`): the computers with owner, host, state, version, space and when they were last heard of, never their folders; the accounts that may use the client, allowed one by one with a limit of space (200 GiB unless set), changed and taken away on the page or with `POST` and `DELETE /api/v1/client-accounts`, audited as `client.account`.
+- **The folders of a computer on the pages.** Its owner sees them with full control on the Backups, Time Machine, versions, job and Audit pages, and on its host backs them up now, cancels their jobs and restores them onto the computer; administrators and everybody without a grant see nothing of them. Another server of the group shows their history only.
+- **Updates of the computers from their host.** A host offers its own program; a computer that reaches its host with https takes the host's version by itself. Over http the window says that the versions differ.
+- **Large files in pieces** (`internal/chunk`): files of 8 MiB and more in the repositories of the computers are stored as lists of pieces, so a new version stores only what changed.
+- The register gets version 3 (migration `migrations/cluster/0003_clients.sql`, read contract 2 for the computers): the kind of a member, the owner, host and storage of a computer, the allowed accounts and the sign-ins of the computers.
+
+### Changed
+
+- On the Backups page a verification is offered for the folders of this server only.
+- The version number is 1.4.0.
+
+### Upgrading
+
+1. Replace the program on the servers, or release it for the automatic update. A server applies the migration of the register when it starts; the migrations of its own schema are unchanged. A server without `TIMEVAULT_CLIENT_ROOT` behaves as before. The servers of a group can be updated one after another.
+2. To back up people's computers: read **Computers of people** in runbook.md first. Get the agreement of the people responsible for security software, serve the host with https, set `TIMEVAULT_CLIENT_ROOT` on the host, allow the accounts on the Computers page, and give people the program.
+3. The resource of the program (its version in Explorer) is rebuilt with `go generate ./cmd/timevault-server`, which needs the tool `go-winres` from the Go module proxy; until then the program says 1.4.0 but its file properties say 1.3.0.
+
 ## 1.3.0
 
 The backups of files that were deleted from a monitored folder no longer stay for good: each folder says for how many days they are kept, and a daily cleanup deletes the ones whose days are over ([ADR 0020](./adr/0020-deleted-files-expire-after-a-number-of-days.md)).
@@ -579,6 +604,31 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.4.0
+
+人们的电脑可以用客户端备份到组内的服务器，客户端就是服务器自己的程序（[ADR 0021](./adr/0021-clients-on-peoples-computers.md)）；电脑上的大文件会分块存储（[ADR 0022](./adr/0022-large-files-are-stored-in-pieces.md)）。电脑的实时浏览、搜索和立即生效的"立即备份"将在 1.5.0 中提供。
+
+### 新增
+
+- **客户端。** `timevault-server.exe` 在没有命令、也没有任何服务器设置的情况下启动，或以 `timevault-server client` 启动时，就是个人电脑上的程序：通知区域中的一个图标和一个中英文窗口（需要 Microsoft Edge WebView2 Runtime）。它需要管理员权限（本机管理员组的成员会由 Windows 询问；其他人会看到一条消息），通过计划任务 `TimeVault\Client` 随 Windows 启动，用 Windows 账号或工号和密码登录，维护一个带有备份计划和上限的文件夹列表并备份它们，把页面上请求的恢复写入它的恢复文件夹，还可以接管同一个人旧电脑的备份。它的数据在 `%ProgramData%\TimeVault\Client`，登录凭据用 DPAPI 加密。
+- **主机。** 在登记表中并设置了 `TIMEVAULT_CLIENT_ROOT` 的服务器保存客户端：为每台电脑保存一个 schema `tv_pc_<名称>`、一个仓库文件夹（或用电脑自己的共享文件夹存放内容）、它的任务、目录库、账号空间上限之内的内容，并每 6 小时维护一次（旧版本、已删除文件、清扫、空间）。协议位于 `/api/client/v1/` 之下（见 api.md）。
+- **管理员的个人电脑页面**（`/clients`、`GET /api/v1/clients`）：列出电脑及其所有者、主机、状态、版本、空间和最后联系时间，绝不显示文件夹；可以使用客户端的账号逐个开通，各有空间上限（未设置时为 200 GiB），可在页面上或用 `POST` 和 `DELETE /api/v1/client-accounts` 修改和取消开通，以 `client.account` 记入审计。
+- **页面上的电脑文件夹。** 所有者在"备份"、时光机、版本、任务和审计页面上以"完全控制"看到它们，并可在电脑的主机上立即备份、取消任务和把它们恢复到电脑上；管理员和其他没有授权的人看不到其中任何内容。组内的其他服务器只显示它们的历史。
+- **电脑从主机更新。** 主机提供它自己的程序；通过 https 访问主机的电脑会自动采用主机的版本。通过 http 时，窗口会显示版本不同。
+- **大文件分块**（`internal/chunk`）：电脑仓库中 8 MiB 及以上的文件存储为分块列表，所以新版本只存储改变了的部分。
+- 登记表升级到第 3 版（迁移 `migrations/cluster/0003_clients.sql`，电脑的读取契约为 2）：成员的类型、电脑的所有者、主机和存放位置、已开通的账号以及电脑的登录凭据。
+
+### 变更
+
+- "备份"页面只对本服务器的文件夹提供校验。
+- 版本号为 1.4.0。
+
+### 升级
+
+1. 替换服务器上的程序，或发布它供自动更新使用。服务器启动时会应用登记表的迁移；服务器自身 schema 的迁移没有变化。没有设置 `TIMEVAULT_CLIENT_ROOT` 的服务器的行为和以前一样。组内的服务器可以逐台更新。
+2. 要备份人们的电脑：请先阅读 runbook.md 中的**个人电脑**。征得负责安全软件的人员同意，用 https 提供主机，在主机上设置 `TIMEVAULT_CLIENT_ROOT`，在个人电脑页面上开通账号，然后把程序交给人们。
+3. 程序的资源（资源管理器中显示的版本）用 `go generate ./cmd/timevault-server` 重新生成，这需要从 Go 模块代理获取工具 `go-winres`；在此之前，程序自称 1.4.0，但文件属性仍显示 1.3.0。
 
 ## 1.3.0
 

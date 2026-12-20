@@ -14,7 +14,7 @@ This document describes what is implemented. Items that plan.md describes but Ti
 | `internal/db`, `migrations/` | pgx connection pool, the embedded, checksummed SQL migrations (`0001_init`, `0002_schedule`, `0003_display_path`, `0004_v014`, `0005_source_access`, `0006_site_settings`, `0007_keep_deleted_days`), and the service-wide instance lock. |
 | `internal/pathutil` | Windows-compatible name validation, source-relative path cleaning, case-insensitive containment, resolution of a path's real location (junctions and links included), and the parsing of network paths (`ParseUNC`, `\\host\share\folder`). |
 | `internal/platform` | Windows file attributes, disk space, lock detection, real-path resolution, folder flushing and the process priority behind build tags. |
-| `internal/repository` | Content-addressed object store (whole-file SHA-256), atomic writes, verification, deletion of an object. |
+| `internal/repository` | Content-addressed object store (whole-file SHA-256), atomic writes, verification, deletion of an object; since 1.4.0 a repository opened with `Options.Chunked` (those of the clients) stores files of 8 MiB and more as a list of pieces under `lists/` and `chunks/` ([ADR 0022](./adr/0022-large-files-are-stored-in-pieces.md)). |
 | `internal/catalog` | Monitored folders (sources) with their schedule, display folder, version limit and grants (`source_access`; an update can be made conditional on the grants that are in force when the row is locked), recovery points, per-path version history and its queries, the deletion of old versions (`PruneVersions`, `PreviewPrune`) and of files that were deleted long ago (`ExpireDeleted`, `PreviewExpired`), and the list of objects that no version refers to. |
 | `internal/backup` | Scanner, change detection, content capture, recovery-point state machine, verification, skipping of unchanged automatic runs, validation of monitored folders and their display folders, the deletion of old versions (`Prune`), of files that were deleted long ago (`ExpireDeleted`) and of repository content that nobody refers to (`SweepObjects`) behind a gate that every backup holds. |
 | `internal/restore` | Dry-run planner, confirmation tokens, staged and verified restore. |
@@ -31,6 +31,12 @@ This document describes what is implemented. Items that plan.md describes but Ti
 | `internal/weblog` | The web log: lines for the Redis list that the company's applications share. `entries.go` makes the lines (a page, a failed request, an audit event, the scheduler, start and stop; the messages carry routes, numbers and employee IDs, never a path or typed text), `encode.go` writes the encoding that the other applications use (`zlib.compress(pickle.dumps(line, protocol=4))`, byte for byte as Python writes it) and `weblog.go` is the `Writer`: `Write` only queues (1,024 lines), a worker sends up to 100 lines with one `RPUSH`, token buckets cut a flood (page lines 10 per second, event lines 20 per second, on average) and a Redis that fails is left alone for 30 seconds to 5 minutes. A `Sink` (`Write(Entry)`) is what the server and the service hold, and what the mirror function of the audit logger writes to; the package knows no HTTP and no database. |
 | `internal/service` | Application layer shared by the UI and the API (live browsing with the folder sizes from the NTFS index, history browsing, jobs, restore, monitored folders and their display-folder policy, the scheduler with its pacing, the change probe and its lines for the web log, the version limit, the days deleted files are kept and the cleanup that applies both, health, and `PathMap`, which hides the server's real folders in text). |
 | `internal/update` | The self-update: the release manifest (`manifest.go`), where it is read from (`source.go`: an `http(s)` address or a path, a folder or a share), the download and the swap by renaming (`files.go`), the examination of a downloaded program (`checker.go`: `version` and `check-config`), the state machine that watches the release (`updater.go`) and the launcher (`supervise.go`). It knows the job runner only as a `Drainer` and the audit log only as a function. |
+| `internal/chunk` | Since 1.4.0: cuts the content of a file into pieces whose borders follow from the content (FastCDC with a gear hash; 256 KiB to 4 MiB, 1 MiB on average), see [ADR 0022](./adr/0022-large-files-are-stored-in-pieces.md). |
+| `internal/host` | Since 1.4.0, on a server with `TIMEVAULT_CLIENT_ROOT`: the clients it keeps. Their sign-in and presence, their schema and repository folder, the setup, their folders, their jobs (the lock of the folder, the two-minute report deadline, recovery after a restart), the catalog and the content over the protocol, the limit of space, the restores planned for them, and the maintenance every 6 hours. |
+| `internal/clientapi` | Since 1.4.0: the protocol between a computer and its host (`/api/client/v1/`): its operations, bodies, answers and keys of refusal. |
+| `internal/client` | Since 1.4.0, the computer's side: the connection, the catalog and the repository over HTTP (as the engine's and the restore's interfaces), the reporter of a job, the runner (sync, jobs, schedule, cancel, update from the host) and the program source for updates. |
+| `internal/clientapp` | Since 1.4.0: the program on the computer without its window: the settings file (`client.json`, unknown keys kept, the sign-in sealed), the sign-in with a password or the Windows account, the folders, the actions of the window (run in the background) and the self-update. |
+| `internal/clientui` | Since 1.4.0, Windows only: the administrator rights and the restart with them, DPAPI, the scheduled task, the icon in the notification area and the WebView2 window (`github.com/jchv/go-webview2`) with its page `web/index.html`. |
 | `internal/server`, `web/` | HTTP routing and access control (`open`, `openChecked`, `need`), middleware, server-rendered pages (Go templates), JSON API, embedded assets, EN/中文 messages, the list controls (sort links, type filter, pager), the single sign-on flows (`sso.go`), the path prefix (`basepath.go`), `access.go` (the per-folder checks) with `settings_access.go` (the editor of who may do what), `visibility.go`, which decides what each kind of visitor sees of the server's folders, `update.go` (the update card, the notice under the header and the request to look now), `site.go` (the Site settings page, its API and the restart, behind `needSite`, which lets only the local administrator in), `avatar.go` (which names get a picture), `pages_help.go` (the user guide), `i18n_tour.go` and `web/assets/js/tour.js` (the guide of a page, see "Page guide") and the request log in `server.go` (the address and the user of every request, and the report to the web log). |
 
 ## Data flow
@@ -148,6 +154,16 @@ Since 1.1.0 several servers can share one database, each in a schema of its own 
 
 Not built yet (step 3 of the ADR, and the parts of step 2 left out): the actions on the owner, a search of all the servers at once and the comparison across servers. The data of another server is only ever read.
 
+## Computers of people
+
+Since 1.4.0 a server with `TIMEVAULT_CLIENT_ROOT` that is in the register keeps clients on people's computers ([ADR 0021](./adr/0021-clients-on-peoples-computers.md); the plan and its state are in [client-plan.md](./client-plan.md)).
+
+- **The program** on the computer is `timevault-server.exe` started as the client (`cmd/timevault-server/client*.go`: the command `client`, or no command and no setting of a server). `internal/clientui` checks the rights, makes the icon and the window and starts `internal/clientapp`, which keeps the settings and runs `client.Runner`.
+- **The register** has a row of kind `client` for each computer, with its owner, its host, where its content is and its schema `tv_pc_<name>` (migration `migrations/cluster/0003_clients.sql`, read contract 2), and the allowed accounts with their limit of space (`client_accounts`).
+- **The host** (`internal/host`) makes the schema of a computer with the migrations of a server and opens it with a pool of at most 3 connections when it is first used. It answers the protocol in `internal/server/client_api.go`: the computer runs the engine (`backup.New`) and the restore (`restore.Manager`) with `client.Catalog` and `client.Repository`, which turn their calls into calls of the protocol, and the host runs them against `catalog.Store` and a chunked `repository.Store` of the computer. The host holds the source lock (an advisory lock on a pool connection) and `backup.Gate` while a backup runs.
+- **The pages** read the history of a computer through `cluster.Group.Reader`, like another server's, and decide what a visitor sees with `levelAt` and `physicalAt` (`internal/server/access.go`, `reach.go`): the owner has Full and sees the real folders, administrators nothing. `internal/server/actions.go` sends back up now, cancel and restore of a computer to `internal/host` on its host. `pages_clients.go` is the Computers page.
+- **Jobs.** A job of a computer is a row of the `jobs` table of its schema. Kinds `backup` and `restore` are run by the computer, `prune` by the host. The host keeps the report deadline in memory and, on the first use of a schema after a restart, ends the jobs that an earlier process left running.
+
 ---
 
 # 中文
@@ -166,7 +182,7 @@ TimeVault 是一个 Go 服务 `timevault-server`（`cmd/timevault-server`），�
 | `internal/db`、`migrations/` | pgx 连接池、内嵌且带校验和的 SQL 迁移（`0001_init`、`0002_schedule`、`0003_display_path`、`0004_v014`、`0005_source_access`、`0006_site_settings`、`0007_keep_deleted_days`），以及服务级的实例锁。 |
 | `internal/pathutil` | 兼容 Windows 的名称校验、相对路径清理、不区分大小写的包含判断、解析路径真实位置（包括联接点和链接），以及网络路径的解析（`ParseUNC`，`\\host\share\folder`）。 |
 | `internal/platform` | 通过 build tag 隔离的 Windows 文件属性、磁盘空间、文件锁检测、真实路径解析、文件夹刷新和进程优先级。 |
-| `internal/repository` | 内容寻址对象存储（整文件 SHA-256），原子写入，校验，删除对象。 |
+| `internal/repository` | 内容寻址对象存储（整文件 SHA-256），原子写入，校验，删除对象；自 1.4.0 起，以 `Options.Chunked` 打开的仓库（客户端的仓库）会把 8 MiB 及以上的文件存储为 `lists/` 和 `chunks/` 下的分块列表（[ADR 0022](./adr/0022-large-files-are-stored-in-pieces.md)）。 |
 | `internal/catalog` | 监控文件夹（备份源）及其计划、显示文件夹、版本数上限和授权（`source_access`；更新可以以"锁定该行时有效的授权"为条件）、恢复点、按路径的版本历史及其查询、旧版本的删除（`PruneVersions`、`PreviewPrune`）、很久以前已删除文件的清理（`ExpireDeleted`、`PreviewExpired`），以及没有任何版本引用的对象列表。 |
 | `internal/backup` | 扫描器、变更检测、内容采集、恢复点状态机、完整性校验、对"无变化的自动备份"的跳过、监控文件夹及其显示文件夹的校验，以及旧版本的删除（`Prune`）、很久以前已删除文件的清理（`ExpireDeleted`）和无人引用的仓库内容的删除（`SweepObjects`），它们位于每个备份都会持有的一道闸门之后。 |
 | `internal/restore` | 试运行（dry-run）计划、确认令牌、暂存并校验的恢复。 |
@@ -183,6 +199,12 @@ TimeVault 是一个 Go 服务 `timevault-server`（`cmd/timevault-server`），�
 | `internal/weblog` | Web 日志：写给公司各应用共用的 Redis 列表的行。`entries.go` 生成这些行（页面、失败的请求、审计事件、调度器、启动和停止；message 中只有路由、数字和工号，绝不包含路径或输入的文本），`encode.go` 写出其他应用所用的编码（`zlib.compress(pickle.dumps(line, protocol=4))`，逐字节地按 Python 写出的方式），`weblog.go` 是 `Writer`：`Write` 只入队（1,024 行），一个 worker 用一次 `RPUSH` 发送最多 100 行，令牌桶截断大量涌入的行（平均每秒 10 行页面行、20 行事件行），出故障的 Redis 会被暂停访问 30 秒到 5 分钟。`Sink`（`Write(Entry)`）是服务器和服务所持有的东西，也是审计记录器的镜像函数所写入的对象；这个包不涉及 HTTP，也不涉及数据库。 |
 | `internal/service` | 界面与 API 共用的应用层（带 NTFS 索引提供的文件夹大小的实时浏览、历史浏览、任务、恢复、监控文件夹及其显示文件夹策略、带间隔控制、变更探测和写给 Web 日志的行的调度器、版本数上限、已删除文件保留的天数以及应用这两者的清理、健康状态，以及在文本中隐藏服务器真实文件夹的 `PathMap`）。 |
 | `internal/update` | 自我更新：发布清单（`manifest.go`）、它的读取位置（`source.go`：`http(s)` 地址或路径，文件夹或共享）、下载和通过重命名交换文件（`files.go`）、对下载的程序的检查（`checker.go`：`version` 和 `check-config`）、监视发布的状态机（`updater.go`）以及启动器（`supervise.go`）。它只把任务运行器当作 `Drainer` 来了解，只把审计日志当作一个函数来了解。 |
+| `internal/chunk` | 自 1.4.0 起：把文件内容切成块，块的边界由内容本身决定（FastCDC，使用 gear 哈希；256 KiB 到 4 MiB，平均 1 MiB），见 [ADR 0022](./adr/0022-large-files-are-stored-in-pieces.md)。 |
+| `internal/host` | 自 1.4.0 起，在设置了 `TIMEVAULT_CLIENT_ROOT` 的服务器上：它保存的客户端。客户端的登录和在线报告、schema 和仓库文件夹、设置、文件夹、任务（文件夹锁、两分钟报告期限、重启后的恢复）、通过协议访问的目录库和内容、空间上限、为客户端规划的恢复，以及每 6 小时一次的维护。 |
+| `internal/clientapi` | 自 1.4.0 起：电脑与其主机之间的协议（`/api/client/v1/`）：操作、请求体、回答和拒绝的键。 |
+| `internal/client` | 自 1.4.0 起，电脑这一侧：连接、通过 HTTP 访问的目录库和仓库（作为备份引擎和恢复的接口）、任务的报告器、运行器（同步、任务、计划、取消、从主机更新），以及用于更新的程序来源。 |
+| `internal/clientapp` | 自 1.4.0 起：不含窗口的电脑上的程序：设置文件（`client.json`，保留不认识的键，登录凭据加密）、用密码或 Windows 账号登录、文件夹、窗口的操作（在后台运行）以及自我更新。 |
+| `internal/clientui` | 自 1.4.0 起，仅限 Windows：管理员权限及以管理员权限重新启动、DPAPI、计划任务、通知区域中的图标，以及 WebView2 窗口（`github.com/jchv/go-webview2`）和它的页面 `web/index.html`。 |
 | `internal/server`、`web/` | HTTP 路由与访问控制（`open`、`openChecked`、`need`）、中间件、服务端渲染页面（Go 模板）、JSON API、内嵌静态资源、EN/中文文案、列表控件（排序链接、类型筛选、分页）、单点登录流程（`sso.go`）、路径前缀（`basepath.go`）、`access.go`（按文件夹的检查）和 `settings_access.go`（"谁可以做什么"的编辑器）、`visibility.go`（决定每一类访问者能看到服务器上的哪些文件夹）、`update.go`（更新卡片、页眉下面的提示以及"立即查看"的请求）、`site.go`（站点设置页、它的 API 和重启，位于只让本地管理员进入的 `needSite` 之后）、`avatar.go`（哪些名称有头像）、`pages_help.go`（用户手册）、`i18n_tour.go` 和 `web/assets/js/tour.js`（页面导览，见"页面导览"），以及 `server.go` 中的请求日志（每个请求的地址和用户，以及向 Web 日志的报告）。 |
 
 ## 数据流
@@ -299,3 +321,14 @@ MVP 读取的是在线文件系统（`consistency = live_scan`），不使用 VS
 - **实时部分（自 1.2.0 起，第 2 步）。** 对于另一台服务器的文件夹，文件浏览、`GET /api/v1/files`、`/search` 以及版本的内容检查，通过 `cluster.Group.Call` 调用拥有者（`internal/server/peer.go`：`liveAt`、`searchAt`、`checkContent`），调用由本服务器的密钥签名（`internal/cluster/peer.go`：`Client`）。拥有者在 `/api/cluster/v1/` 之下回答（`handlePeer`）：`Verifier` 用登记表检查签名，在用户目录中查找所代表的人（`peerSession`），由 `loadSource` 按这个人的级别判断，然后才由 `Service.ListLive`、`Service.Search` 或 `Reader.HasContent` 回答。密钥和地址是登记表（第 2 版）中的列，由每台服务器自己报告。
 
 尚未构建（ADR 的第 3 步，以及第 2 步中没有做的部分）：在拥有者上的操作、一次搜索所有服务器，以及跨服务器的对比。另一台服务器的数据只会被读取。
+
+
+## 个人电脑
+
+自 1.4.0 起，设置了 `TIMEVAULT_CLIENT_ROOT` 且在登记表中的服务器可以保存人们电脑上的客户端（[ADR 0021](./adr/0021-clients-on-peoples-computers.md)；计划及其进度见 [client-plan.md](./client-plan.md)）。
+
+- **电脑上的程序**是以客户端身份启动的 `timevault-server.exe`（`cmd/timevault-server/client*.go`：命令 `client`，或者没有命令且没有任何服务器设置）。`internal/clientui` 检查权限、创建图标和窗口，并启动 `internal/clientapp`，后者保存设置并运行 `client.Runner`。
+- **登记表**为每台电脑保存一行类型为 `client` 的记录，包括它的所有者、主机、内容存放位置和 schema `tv_pc_<名称>`（迁移 `migrations/cluster/0003_clients.sql`，读取契约 2），以及已开通的账号及其空间上限（`client_accounts`）。
+- **主机**（`internal/host`）用服务器的迁移创建电脑的 schema，并在第一次使用时以最多 3 个连接的连接池打开它。它在 `internal/server/client_api.go` 中回答协议：电脑用 `client.Catalog` 和 `client.Repository` 运行备份引擎（`backup.New`）和恢复（`restore.Manager`），这两者把引擎的调用转换为协议调用，主机再对电脑的 `catalog.Store` 和分块的 `repository.Store` 执行它们。备份运行期间，主机持有备份源锁（连接池中一个连接上的 advisory lock）和 `backup.Gate`。
+- **页面**像读取其他服务器一样，通过 `cluster.Group.Reader` 读取电脑的历史，并用 `levelAt` 和 `physicalAt`（`internal/server/access.go`、`reach.go`）决定访问者能看到什么：所有者拥有"完全控制"并能看到真实文件夹，管理员什么都看不到。`internal/server/actions.go` 把电脑的立即备份、取消和恢复交给它的主机上的 `internal/host`。`pages_clients.go` 是个人电脑页面。
+- **任务。** 电脑的任务是其 schema 中 `jobs` 表的一行。`backup` 和 `restore` 类型由电脑运行，`prune` 由主机运行。主机在内存中保存报告期限，并在重启后第一次使用某个 schema 时，结束之前的进程遗留为运行中的任务。

@@ -132,10 +132,17 @@ func peerError(err error) error {
 	return fmt.Errorf("%w: %v", cluster.ErrPeerUnreachable, err)
 }
 
+// errClientLive: the current files of a person's computer are not shown before version 1.5.0, which asks the computer
+// for them (docs/client-plan.md, 3.8); only its history is. Nothing is ever read from the disk of this server for it.
+var errClientLive = errors.New("the current files of a computer are not shown yet; its history is")
+
 // liveAt lists a folder of the server of a reach as it is on the disk now.
 func (s *Server) liveAt(ctx context.Context, sess auth.Session, rc reach, src catalog.Source, rel string, o listing.Options) (service.LiveListing, error) {
 	if rc.local() {
 		return s.svc.ListLive(ctx, src, rel, o)
+	}
+	if rc.client() != nil {
+		return service.LiveListing{}, errClientLive
 	}
 	var out service.LiveListing
 	err := s.callPeer(ctx, sess, rc, cluster.OpLive, peerLiveTimeout, peerLiveRequest{SourceID: src.ID, Path: rel, Options: o}, &out)
@@ -147,6 +154,9 @@ func (s *Server) searchAt(ctx context.Context, sess auth.Session, rc reach, src 
 	if rc.local() {
 		return s.svc.Search(ctx, src, q, offset, limit)
 	}
+	if rc.client() != nil {
+		return service.SearchPage{}, errClientLive
+	}
 	var out service.SearchPage
 	err := s.callPeer(ctx, sess, rc, cluster.OpSearch, peerSearchTimeout, peerSearchRequest{SourceID: src.ID, Query: q, Offset: offset, Limit: limit}, &out)
 	return out, err
@@ -155,7 +165,7 @@ func (s *Server) searchAt(ctx context.Context, sess auth.Session, rc reach, src 
 // checkContent asks the owner of a folder of another server whether its repository holds the content of the versions of a
 // file, which the catalog alone only records. When the owner cannot answer, the history keeps saying "recorded".
 func (s *Server) checkContent(ctx context.Context, sess auth.Session, rc reach, src catalog.Source, h *service.FileHistory) {
-	if rc.local() || h.Checked {
+	if rc.local() || rc.client() != nil || h.Checked {
 		return
 	}
 	var hashes []string

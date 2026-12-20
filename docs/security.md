@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document lists the security controls that exist in TimeVault (version 1.2.0) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
+This document lists the security controls that exist in TimeVault (version 1.4.0) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
 
 ## Controls that exist
 
@@ -53,6 +53,17 @@ Since 1.2.0 a server asks the server that owns a folder for its live view, its s
 - **What it answers.** Names, sizes, times, markers and whether content exists; never the content of a file, and no real folder (paths are relative to the monitored folder). At most 4 calls of other servers are served at once, and a body is at most 8 MiB.
 - **Gaps.** The traffic is **not encrypted** (decided by the owner on 2026-12-11): someone who can read the network between the servers sees file names, sizes and employee IDs, as for the pages of TimeVault, which have no TLS either; a signed call cannot be changed or replayed. **The keys are reported by the servers themselves** in the register: with one database account for all the servers (the owner's choice) any server, or anyone with that account, can replace another server's public key and then sign as that server; with an account for each server the rows of the register are still not protected one by one. The calls bypass the sign-in limits of the pages (they carry no password).
 
+## Computers of people (1.4.0)
+
+Since 1.4.0 a server can keep the backups of people's computers ([ADR 0021](./adr/0021-clients-on-peoples-computers.md)). The client is the server's own program, run on the computer with administrator rights.
+
+- **What a computer holds.** No database password and no key of the group: only its own sign-in, a random token that the host keeps as a SHA-256 (`client_tokens`). The settings file (`%ProgramData%\TimeVault\Client\client.json`, in a folder that only the system and the administrators may open) holds it sealed with DPAPI for the Windows account of the person, never as it is. A computer signs in with a company account (password or the Windows account through the company sign-on service, with the checks of the login page); the local administrator cannot sign a computer in. Only accounts that an administrator allowed may sign in; taking an account away ends its sign-ins.
+- **What a sign-in may do.** Every call is checked against the client of the token: the folders, jobs, catalog and content of that one computer. The catalog calls and the content calls are accepted only for the job that the computer runs, and a restore job may only read. The host checks every path, the limit of space of the account and the free space of its disk; bodies are bounded.
+- **Whose files.** The folders of a computer are its owner's: on the pages and in the API the owner has Full and sees the real folders; the grants of a folder apply; administrators and the local administrator see nothing of them, and a computer of which a visitor may see no folder is "not found". Administrators see the computers on the Computers page without folders or paths. A restore is written only below the restore folder that the computer reported, by the computer itself.
+- **Administrator rights.** The client needs them (for the snapshots and to start with Windows by a scheduled task with the highest rights). It reads every file of the folders the person chose and sends them to the host. Snapshots are off unless the person switches them on, because security software ended development programs that made them (client-plan.md, section 6).
+- **Updates.** The host offers its own program; a computer of another version downloads it, checks its size and SHA-256 against what the same host says, and starts it with administrator rights. That is only as safe as the connection to the host, so **the client takes another program only from a host reached with https**; from a host reached with http it shows that the versions differ, and the IT department installs the new program.
+- **Gaps.** The program is **not signed**, so Windows and security software cannot tell it from another program of the same name, and the people responsible for security software have not agreed to it yet (it has to be agreed before the client is given to others). Over http (the pages of TimeVault have no TLS) the passwords, the sign-in of the computer, file names and the content of the backups cross the network unencrypted. The host trusts what the computer reports about its files; a computer whose owner is malicious can fill its account's space with anything.
+
 ## Gaps and limits (do not rely on the MVP for these)
 
 - **Authorization is per monitored folder and no finer.** An account has Browse, Back up or Full on each folder (see "Folder access"); there are no per-path rights, NTFS ACLs and Active Directory groups are not consulted, and a person who may browse a folder sees the names, sizes and times of everything in it, and all of its history. Everybody who is signed in can read the audit log (the events of the folders they may browse, and the sign-ins and other events that belong to no folder, which hold other people's addresses and the names that were typed) and the status and settings pages (the settings page shows the monitored folders the account may browse, the storage, the version and the state of the automatic update, and not the configuration of the service, which is on the Site settings page that only the local administrator can open; the status page counts the queued and running jobs of the folders the visitor may browse). Whoever has Full on a folder can lower its version limit, which deletes older versions for good (after a confirmation that the audit log records). A person's rights are those of their employee ID: a deactivated account keeps its entries in the lists until somebody removes them (the editor shows them as "not in the directory"), and takes effect again when the account is reactivated. Single sign-on only identifies the person: the role still comes from the account in Redis.
@@ -92,7 +103,7 @@ Since 1.2.0 a server asks the server that owns a folder for its live view, its s
 
 ## 概述
 
-本文档列出 TimeVault（1.2.0 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
+本文档列出 TimeVault（1.4.0 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
 
 ## 已有的控制
 
@@ -142,6 +153,17 @@ Since 1.2.0 a server asks the server that owns a folder for its live view, its s
 - **所代表的人由拥有者判断。** 拥有者在它自己的用户目录中查找工号：未知或已停用的账号会被拒绝，绝不当作访客；角色来自用户目录，而不是调用中的内容。然后按它自己的授权，对这个人在该文件夹上的级别进行判断，与在它自己的页面上完全一样。服务器的本地管理员绝不会被转发。
 - **它回答什么。** 名称、大小、时间、标记以及内容是否存在；从不返回文件内容，也不返回真实文件夹（路径都相对于监控文件夹）。同时最多处理 4 个来自其他服务器的调用，请求体最多 8 MiB。
 - **缺口。** 通信**不加密**（所有者于 2026-12-11 决定）：能读取服务器之间网络的人可以看到文件名、大小和工号，与 TimeVault 的页面一样（页面也没有 TLS）；签名的调用不能被篡改或重放。**密钥由服务器自己报告**到登记表：所有服务器共用一个数据库账号时（所有者的选择），任何一台服务器、或者任何拥有该账号的人，都可以替换另一台服务器的公钥，然后以那台服务器的身份签名；即使每台服务器各用一个账号，登记表的行也没有逐行保护。这些调用不受页面登录次数限制的约束（它们不携带密码）。
+
+## 个人电脑（1.4.0）
+
+自 1.4.0 起，服务器可以保存人们电脑的备份（[ADR 0021](./adr/0021-clients-on-peoples-computers.md)）。客户端就是服务器自己的程序，在电脑上以管理员权限运行。
+
+- **电脑上保存什么。** 没有数据库密码，也没有组的密钥：只有它自己的登录凭据，即一个随机令牌，主机只保存其 SHA-256（`client_tokens`）。设置文件（`%ProgramData%\TimeVault\Client\client.json`，所在文件夹只有系统和管理员可以打开）以本人 Windows 账号的 DPAPI 加密保存它，从不保存原文。电脑用公司账号登录（密码，或通过公司单点登录服务使用 Windows 账号，检查与登录页相同）；本地管理员不能让电脑登录。只有管理员开通的账号才能登录；取消开通会结束该账号的所有登录。
+- **登录凭据能做什么。** 每次调用都会对照令牌所属的客户端进行检查：只能访问这一台电脑的文件夹、任务、目录库和内容。目录库调用和内容调用只对电脑正在运行的任务接受，恢复任务只能读取。主机检查每个路径、账号的空间上限和自身磁盘的可用空间；请求体有大小限制。
+- **谁的文件。** 电脑的文件夹属于它的所有者：在页面和 API 中，所有者拥有"完全控制"并能看到真实文件夹；文件夹的授权照常有效；管理员和本地管理员看不到其中任何内容，访问者看不到任何文件夹的电脑都是"未找到"。管理员在个人电脑页面上看到电脑，但看不到文件夹或路径。恢复只由电脑自己写入它报告的恢复文件夹之下。
+- **管理员权限。** 客户端需要管理员权限（用于快照，以及通过最高权限的计划任务随 Windows 启动）。它会读取本人所选文件夹中的每个文件并发送到主机。快照默认关闭，除非本人打开，因为安全软件曾结束创建快照的开发程序（client-plan.md 第 6 节）。
+- **更新。** 主机提供它自己的程序；版本不同的电脑会下载它，按同一台主机给出的值检查大小和 SHA-256，然后以管理员权限启动它。这只和到主机的连接一样安全，所以**客户端只从通过 https 访问的主机接受其他程序**；对通过 http 访问的主机，它会显示版本不同，由 IT 部门安装新程序。
+- **缺口。** 程序**没有签名**，所以 Windows 和安全软件无法把它与同名的其他程序区分开；负责安全软件的人员也还没有同意使用它（把客户端交给其他人之前必须征得同意）。通过 http（TimeVault 的页面没有 TLS）时，密码、电脑的登录凭据、文件名和备份内容都以明文在网络上传输。主机信任电脑报告的文件信息；所有者怀有恶意的电脑可以用任何内容占满其账号的空间。
 
 ## 缺口与限制（这些方面请勿依赖 MVP）
 

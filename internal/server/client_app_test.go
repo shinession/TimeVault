@@ -334,11 +334,34 @@ func TestTheProgramOnAComputerTakesTheVersionOfItsHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	var restarts atomic.Int32
+	// From a host reached with http the program does not take another program: it says so.
+	careful := newProgram(t, h, "1.0.0", func(o *clientapp.Options) {
+		o.Update = clientapp.SelfUpdate(o.Store, exe, "1.0.0")
+		o.Restart = func() { restarts.Add(1) }
+	})
+	if err := careful.app.Connect(h.srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	careful.done("connect")
+	if err := careful.app.SignIn(userID, "alice-secret", ""); err != nil {
+		t.Fatal(err)
+	}
+	careful.done("sign-in")
+	careful.until("the version of the host", func(v clientapp.View) bool { return v.UpdateBlocked })
+	if got, _ := os.ReadFile(exe); string(got) != "the old program" || restarts.Load() != 0 {
+		t.Fatalf("the program took the program of a host reached with http: %q, %d restarts", got, restarts.Load())
+	}
+	if err := careful.app.SignOut(); err != nil {
+		t.Fatal(err)
+	}
+	careful.done("sign-out")
+
 	var store *clientapp.Store
 	p := newProgram(t, h, "1.0.0", func(o *clientapp.Options) {
 		store = o.Store
 		o.Update = clientapp.SelfUpdate(o.Store, exe, "1.0.0")
 		o.Restart = func() { restarts.Add(1) }
+		o.InsecureUpdates = true // the test host has no TLS
 	})
 	if err := p.app.Connect(h.srv.URL); err != nil {
 		t.Fatal(err)

@@ -109,6 +109,19 @@ func TestTheOwnerWorksOnTheFoldersOfAComputerOnItsHost(t *testing.T) {
 	if res.StatusCode != http.StatusOK || !strings.Contains(body, `action="/backups/run"`) || !strings.Contains(body, field) {
 		t.Fatalf("the Backups page of the computer for its owner = %d; want the button that backs it up now", res.StatusCode)
 	}
+	// The current files of the computer are not shown yet, and nothing is read from the disk of the host for them.
+	if res, body := owner.get("/explorer?server=" + c.name + "&source=" + itoa(c.source)); res.StatusCode != http.StatusOK ||
+		!strings.Contains(body, "only the history of its folders") || strings.Contains(body, "a.txt") {
+		t.Fatalf("the live view of the computer = %d", res.StatusCode)
+	}
+	if status, out := owner.api(http.MethodGet, "/api/v1/files?server="+c.name+"&source_id="+itoa(c.source), nil); status != http.StatusConflict ||
+		!strings.Contains(stringOf(out["error"]), "client_live") {
+		t.Fatalf("the live listing of the computer through the API = %d %v", status, out)
+	}
+	// A verification would run on this server, with the numbers of the computer's folder: it is not offered.
+	if strings.Contains(body, `action="/backups/verify"`) || !strings.Contains(body, "/history?") {
+		t.Fatal("the Backups page of the computer offers a verification, or no way to browse its recovery points")
+	}
 	res, _ = owner.postForm("/backups/run", url.Values{"source_id": {itoa(c.source)}, "server": {c.name}})
 	loc := res.Header.Get("Location")
 	if res.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/jobs/") || !strings.Contains(loc, "server="+c.name) {

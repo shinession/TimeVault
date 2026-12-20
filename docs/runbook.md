@@ -146,6 +146,7 @@ The `.env` file holds only the settings below; each is an environment variable o
 | `TIMEVAULT_ADMIN_PASSWORD_HASH` | none (optional) | Output of `timevault-server hash-password`. Creates a local administrator who can sign in even when Redis is down; the name is never looked up in Redis. Without it the service needs `TIMEVAULT_REDIS_URL` (unless sign-in is disabled), and the Site settings can only be changed with `timevault-server settings`. Secret. |
 | `TIMEVAULT_SESSION_KEY` | random per start | Base64 text that decodes to at least 32 bytes. Set it so sessions and restore confirmations survive a restart. Secret. |
 | `TIMEVAULT_CLUSTER_KEY` | empty | The private key with which this server calls the other servers of its group and answers their calls: the 32-byte seed of an Ed25519 key in base64, as `timevault-server cluster keygen` prints it. Empty: the server neither calls nor answers, and the folders of other servers show only their history. Secret. |
+| `TIMEVAULT_CLIENT_ROOT` | empty | Since 1.4.0: the folder below which this server keeps a repository folder for each computer of a person whose content is on it. Set, and with the server in the register of a group, it keeps clients (see [Computers of people](#computers-of-people)); empty: it keeps none and answers their calls with `not_a_host`. Must not be inside or contain the repository or the restore root. |
 | `TIMEVAULT_SSO_KEY` | empty | Since 1.2.1: the key of TimeVault at the company sign-on service, as its `scripts/new_key.py timevault` prints it (16 to 200 characters without spaces). With it TimeVault asks the service itself for the result of a single sign-in (the service needs version 0.1.3 or later); empty: the result is read from Redis. It is used only when the Site setting `sso_host` is set. One key serves every TimeVault server. Secret. |
 
 Variables used only by the helper scripts and tests, kept in the same `.env` (the service ignores them): `TIMEVAULT_GO_ROOT`, `TIMEVAULT_PG_BIN` and `TIMEVAULT_TEST_DATABASE_URL` (see [Tests](#tests)). [configs/timevault.example.env](../configs/timevault.example.env) is a template with placeholders.
@@ -565,6 +566,37 @@ Since 1.2.0 the Explorer, the search and the content of the versions of another 
 - **The Explorer says that the server of a folder "did not answer".** This server could not reach `cluster_url` of the owner: the address, the reverse proxy, the network or a firewall between the servers. `timevault-server cluster list` shows the address; open `<that address>/healthz` from this server.
 - **Pages of this server show a note that a server's folders could not be listed.** That server's schema did not answer in 15 seconds or the read failed; the log has the reason.
 
+## Computers of people
+
+Since 1.4.0 a server can back up the computers of people ([ADR 0021](./adr/0021-clients-on-peoples-computers.md)). The computer runs `timevault-server.exe` as the client: an icon in the notification area and a window. The server that keeps a computer is its **host**. The folders of a computer are private to its owner: administrators see the computers on the **Computers** page, not their files.
+
+**Before giving the client to people.** It runs with administrator rights, reads every file of the folders a person chooses and sends them to the server. Get the agreement of the people responsible for security software first (on a development computer Cortex XDR ended programs twice, see client-plan.md, section 6), and plan for a signed program. Serve the host's pages with **https**: over http the passwords, the sign-in of the computers and the content cross the network unencrypted, and the computers do not update themselves.
+
+**Setting up a host.**
+
+1. The server is in the register of a group (`timevault-server cluster register <name>`, see [Several servers on one database](#several-servers-on-one-database)); a group of one server is fine.
+2. Put `TIMEVAULT_CLIENT_ROOT` into its `.env`: a folder with room for the content of the computers (not inside the repository or the restore root), and restart. The log says `this server keeps the clients on people's computers`.
+3. With several database accounts, each server's account needs to read the schemas `tv_pc_<name>` that a host makes; nothing grants that yet. With one account for all servers it works as it is.
+
+**Allowing accounts.** Only accounts that an administrator allows may use the client: **Computers** → **Allowed accounts** → employee ID and the limit of space in GiB (200 when left empty) → **Allow or change**. The limit counts the space of all computers of the account together. **Take away** ends the sign-ins of its computers; the computers and their backups stay. The same in the API: `POST /api/v1/client-accounts`, `DELETE /api/v1/client-accounts/{id}`. Each change is in the audit log as `client.account`.
+
+**Installing the client on a computer.**
+
+1. Copy `timevault-server.exe` to the computer (for example `C:\Program Files\TimeVault\`), with no `.env` next to it. The person has to be a member of the local administrators; the **Microsoft Edge WebView2 Runtime** must be installed (it is part of Windows 11).
+2. Start it. Windows asks for administrator rights. The window asks for the address of the server (as the browser opens it, such as `https://backup.example.com/tv`), then for the sign-in: **Sign in with my Windows account** (when single sign-on is set up) or the employee ID and password. A computer that replaces an old one ticks **This computer replaces my old one** and gives the name of the old computer: it takes over its backups, with every folder switched off until the person has checked it.
+3. Add the folders (**Add a folder**), choose how often they are backed up, and the folder below which restores are written. The first sign-in sets up the start with Windows (the scheduled task `TimeVault\Client`, at logon, with the highest rights); it can be switched off in the window.
+4. Closing the window leaves the program running in the notification area; **Quit** in its menu ends the backups until the next start.
+
+The program keeps its data in `%ProgramData%\TimeVault\Client` (only the system and the administrators may open it): `client.json` (the settings, with the sign-in sealed for the person's Windows account) and `client.log`.
+
+**Backing up and restoring.** The computer asks its host every 15 seconds; a backup that its schedule asks for, **Back up now** in the window, or **Back up now** on the host's Backups page (which the owner sees for the computer) starts within that time. Restores are started on the pages of the host: the owner opens the computer's folder in the Time Machine (or **Browse and restore on the server** in the window) and restores; the computer writes the files below its restore folder. Another server of the group shows the computer's history only. Verification and the current files of a computer are not on the pages yet (1.5.0).
+
+**Snapshots.** The window has **Read files that are open in programs (Volume Shadow Copy)**, off by default. Switch it on only when the people responsible for security software agreed. Without it, files that a program keeps locked are skipped and named in the job.
+
+**Updating the computers.** A host offers its own program to its computers. When the host is updated, each computer reached over **https** downloads the program, checks it and starts again with the new version within a few minutes. Over http the window says that the versions differ: install the new program on the computers yourself.
+
+**Problems.** The window says what went wrong in the person's language: the server cannot be reached; the account is not allowed (allow it); the computer belongs to another account; the server keeps no computers (`TIMEVAULT_CLIENT_ROOT` or the register is missing); the account has used its space. `client.log` on the computer and the host's log have the details; the jobs of the computer are on its Backups page for the owner.
+
 ## Operating
 
 - **Who may do what.** Anyone can browse (Explorer, Time Machine, file versions, the state of the Backups page and of backup jobs) the folders that let guests browse, without signing in; a folder that does not is not there for a visitor at all. Everything else needs an active account, and what an account may do with a folder is decided for each folder: **Browse** (also restoring, and the jobs and audit events of the folder), **Back up** (back up now, full re-read, verify, stop jobs) and **Full control** (change the folder's settings and who may do what with it); see [Folder permissions](#folder-permissions). The audit log (events of the folders the account may browse, and the sign-ins and other events that belong to no folder), the status page and the settings page are for every signed-in account. Only an `admin` account (Redis `Type` is `admin`, or the local administrator) adds monitored folders and has full control of all of them, and only an administrator sees the folders on the server's disk; everybody else sees display folders. See [ADR 0005](./adr/0005-redis-user-directory-and-open-browsing.md), [ADR 0007](./adr/0007-display-folders-and-hiding-server-paths.md), [ADR 0013](./adr/0013-per-folder-access-levels.md) and [api.md](./api.md#who-may-call-what).
@@ -798,6 +830,7 @@ go build -trimpath -ldflags "-s -w" -o timevault-server.exe ./cmd/timevault-serv
 | `TIMEVAULT_ADMIN_PASSWORD_HASH` | 无（可选） | `timevault-server hash-password` 的输出。创建一个即使 Redis 不可用也能登录的本地管理员；它的名字永远不会到 Redis 中查找。没有它时，服务需要 `TIMEVAULT_REDIS_URL`（除非关闭了登录），并且站点设置只能用 `timevault-server settings` 修改。机密。 |
 | `TIMEVAULT_SESSION_KEY` | 每次启动随机生成 | 解码后至少 32 字节的 Base64 文本。设置它可使会话和恢复确认在重启后仍然有效。机密。 |
 | `TIMEVAULT_CLUSTER_KEY` | 空 | 本服务器调用组内其他服务器、并响应它们的调用所用的私钥：Ed25519 密钥的 32 字节种子，Base64 格式，即 `timevault-server cluster keygen` 打印的内容。留空：服务器既不调用也不响应，其他服务器的文件夹只显示历史。机密。 |
+| `TIMEVAULT_CLIENT_ROOT` | 空 | 自 1.4.0 起：本服务器为内容存放在它这里的每台个人电脑保存一个仓库文件夹，这是这些文件夹所在的上级文件夹。设置了它，并且服务器在组的登记表中，服务器就保存客户端（见[个人电脑](#个人电脑)）；留空则不保存客户端，并对它们的调用回答 `not_a_host`。不能位于仓库或恢复根目录之内，也不能包含它们。 |
 | `TIMEVAULT_SSO_KEY` | 空 | 自 1.2.1 起：TimeVault 在公司单点登录服务中的 key，由该服务的 `scripts/new_key.py timevault` 生成（16 到 200 个字符，不含空格）。有它时，TimeVault 直接向该服务询问单点登录的结果（该服务需要 0.1.3 或更高版本）；为空时从 Redis 读取结果。只有设置了站点设置 `sso_host` 时才会用到。所有 TimeVault 服务器共用一个 key。机密。 |
 
 仅供辅助脚本和测试使用、同样放在这个 `.env` 里的变量（服务会忽略它们）：`TIMEVAULT_GO_ROOT`、`TIMEVAULT_PG_BIN` 和 `TIMEVAULT_TEST_DATABASE_URL`（见[测试](#测试)）。[configs/timevault.example.env](../configs/timevault.example.env) 是带占位符的模板。
@@ -1216,6 +1249,37 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 - **文件浏览显示某个文件夹所在的服务器"没有接受本服务器的调用"。** 拥有者拒绝了签名：它的日志里有 `a call of another server was refused` 及原因。常见原因：时钟相差超过 5 分钟；本服务器的密钥换了，而登记表里还是旧的公钥（每 30 秒报告一次，拥有者会在 15 秒内重新读取密钥）；本服务器没有报告 API（旧版本，或者没有密钥或地址）。
 - **文件浏览显示某个文件夹所在的服务器"没有响应"。** 本服务器访问不到拥有者的 `cluster_url`：地址、反向代理、网络或服务器之间的防火墙有问题。`timevault-server cluster list` 会显示这个地址；在本服务器上打开 `<该地址>/healthz` 试试。
 - **这台服务器的页面显示某台服务器的文件夹无法列出的说明。** 那台服务器的 schema 在 15 秒内没有应答，或者读取失败；日志里有原因。
+
+## 个人电脑
+
+自 1.4.0 起，服务器可以备份人们的电脑（[ADR 0021](./adr/0021-clients-on-peoples-computers.md)）。电脑以客户端身份运行 `timevault-server.exe`：通知区域中的一个图标和一个窗口。保存某台电脑的服务器是它的**主机**。电脑的文件夹对其所有者私有：管理员在**个人电脑**页面上看到这些电脑，看不到其中的文件。
+
+**把客户端交给人们之前。** 它以管理员权限运行，读取本人所选文件夹中的每个文件，并发送到服务器。请先征得负责安全软件的人员同意（在一台开发电脑上，Cortex XDR 曾两次结束程序，见 client-plan.md 第 6 节），并为签名程序做好准备。请用 **https** 提供主机的页面：通过 http 时，密码、电脑的登录凭据和内容都以明文在网络上传输，电脑也不会自动更新。
+
+**设置主机。**
+
+1. 服务器在组的登记表中（`timevault-server cluster register <名称>`，见[几台服务器共用一个数据库](#几台服务器共用一个数据库)）；只有一台服务器的组也可以。
+2. 在它的 `.env` 中设置 `TIMEVAULT_CLIENT_ROOT`：一个有足够空间存放电脑内容的文件夹（不在仓库或恢复根目录之内），然后重启。日志会显示 `this server keeps the clients on people's computers`。
+3. 使用多个数据库账号时，每台服务器的账号都需要能读取主机创建的 `tv_pc_<名称>` schema；目前还没有任何机制授予这个权限。所有服务器使用同一个账号时，无需额外设置。
+
+**开通账号。** 只有管理员开通的账号才能使用客户端：**个人电脑** → **已开通的账号** → 填写工号和以 GiB 为单位的空间上限（留空为 200）→ **开通或修改**。上限按该账号所有电脑的空间合计。**取消开通**会结束其电脑的登录；电脑及其备份保留。API 中的对应操作：`POST /api/v1/client-accounts`、`DELETE /api/v1/client-accounts/{id}`。每次修改都以 `client.account` 记入审计日志。
+
+**在电脑上安装客户端。**
+
+1. 把 `timevault-server.exe` 复制到电脑上（例如 `C:\Program Files\TimeVault\`），旁边不要放 `.env`。本人必须是本机管理员组的成员；必须安装 **Microsoft Edge WebView2 Runtime**（Windows 11 自带）。
+2. 启动它。Windows 会请求管理员权限。窗口先询问服务器地址（与浏览器中打开的地址相同，例如 `https://backup.example.com/tv`），然后要求登录：**用我的 Windows 账号登录**（配置了单点登录时），或用工号和密码登录。替换旧电脑的新电脑勾选**这台电脑替换我的旧电脑**，并填写旧电脑的名称：它会接管旧电脑的备份，所有文件夹在本人检查之前都保持关闭。
+3. 添加文件夹（**添加文件夹**），选择备份频率，以及恢复文件写入的文件夹。第一次登录时会设置随 Windows 启动（计划任务 `TimeVault\Client`，登录时、最高权限）；可以在窗口中关闭。
+4. 关闭窗口后，程序继续在通知区域中运行；菜单中的**退出**会让备份停止，直到下次启动。
+
+程序把数据保存在 `%ProgramData%\TimeVault\Client`（只有系统和管理员可以打开）：`client.json`（设置，登录凭据按本人的 Windows 账号加密）和 `client.log`。
+
+**备份和恢复。** 电脑每 15 秒询问一次它的主机；计划要求的备份、窗口中的**立即备份**，或主机"备份"页面上的**立即备份**（所有者能看到该电脑的这个页面），都会在这段时间内开始。恢复在主机的页面上启动：所有者在时光机中打开电脑的文件夹（或在窗口中点**在服务器上浏览和恢复**）并恢复；电脑把文件写入它的恢复文件夹之下。组内的其他服务器只显示电脑的历史。页面上还不能校验电脑，也不能查看电脑上的当前文件（1.5.0）。
+
+**快照。** 窗口中有**读取正在被程序打开的文件（卷影复制）**，默认关闭。只有在负责安全软件的人员同意后才打开。不打开时，被程序锁定的文件会被跳过，并在任务中列出。
+
+**更新电脑。** 主机向它的电脑提供自己的程序。主机更新后，每台通过 **https** 访问它的电脑都会在几分钟内下载程序、检查，然后以新版本重新启动。通过 http 时，窗口会显示版本不同：请自行在电脑上安装新程序。
+
+**问题。** 窗口会用本人的语言说明出了什么问题：无法连接服务器；账号未开通（请开通）；这台电脑属于另一个账号；服务器不保存电脑（缺少 `TIMEVAULT_CLIENT_ROOT` 或不在登记表中）；账号空间已用完。电脑上的 `client.log` 和主机的日志有详细信息；所有者可以在电脑的"备份"页面上看到它的任务。
 
 ## 运维
 
