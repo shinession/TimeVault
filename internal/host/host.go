@@ -69,7 +69,15 @@ type Host struct {
 
 	// mu keeps two sign-ins of one client from making its schema at the same time.
 	mu sync.Mutex
+
+	// pools are the pools on the schemas of the clients that were used since the start, by schema. Each has at most
+	// clientConns connections, and pgxpool closes a connection that has been idle for 30 minutes.
+	poolsMu sync.Mutex
+	pools   map[string]*pgxpool.Pool
 }
+
+// clientConns is the size of the pool of one client: a client does one thing at a time.
+const clientConns = 2
 
 // New returns the Host. The register must have the clients (version 3).
 func New(o Options) (*Host, error) {
@@ -92,7 +100,17 @@ func New(o Options) (*Host, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log}, nil
+	return &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, pools: map[string]*pgxpool.Pool{}}, nil
+}
+
+// Close closes the pools on the schemas of the clients.
+func (h *Host) Close() {
+	h.poolsMu.Lock()
+	defer h.poolsMu.Unlock()
+	for schema, p := range h.pools {
+		p.Close()
+		delete(h.pools, schema)
+	}
 }
 
 // Name is the name of this server in the register.
@@ -238,7 +256,6 @@ func (h *Host) provision(ctx context.Context, pc cluster.PC) error {
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
 	if applied, err := db.Migrate(ctx, pool, migrations.FS); err != nil {
 		return fmt.Errorf("host: make the catalog of the client %s: %w", pc.Name, err)
 	} else if len(applied) > 0 {
@@ -252,9 +269,22 @@ func (h *Host) provision(ctx context.Context, pc cluster.PC) error {
 	return nil
 }
 
-// clientPool is a small pool on the schema of a client.
+// clientPool is the pool on the schema of a client, opened the first time. The pool is kept until Close.
 func (h *Host) clientPool(ctx context.Context, pc cluster.PC) (*pgxpool.Pool, error) {
-	return db.Connect(ctx, h.url, db.Options{MaxConns: 2, SearchPath: pc.Schema})
+	h.poolsMu.Lock()
+	defer h.poolsMu.Unlock()
+	if p := h.pools[pc.Schema]; p != nil {
+		return p, nil
+	}
+	if err := db.ValidSchemaName(pc.Schema); err != nil {
+		return nil, err
+	}
+	p, err := db.Connect(ctx, h.url, db.Options{MaxConns: clientConns, SearchPath: pc.Schema})
+	if err != nil {
+		return nil, err
+	}
+	h.pools[pc.Schema] = p
+	return p, nil
 }
 
 // switchOff switches every folder of a client off and says how many were on.
@@ -263,7 +293,6 @@ func (h *Host) switchOff(ctx context.Context, pc cluster.PC) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer pool.Close()
 	tag, err := pool.Exec(ctx, `UPDATE sources SET enabled = false WHERE enabled`)
 	if err != nil {
 		return 0, fmt.Errorf("host: switch the folders of the client %s off: %w", pc.Name, err)
@@ -275,14 +304,18 @@ func (h *Host) switchOff(ctx context.Context, pc cluster.PC) (int64, error) {
 func (h *Host) report(ctx context.Context, pc cluster.PC, version, computer, restoreRoot string) error {
 	rep := cluster.PCReport{Version: version, Computer: computer, RestoreRoot: restoreRoot, UsedBytes: pc.UsedBytes,
 		RepositoryID: pc.RepositoryID, RepositoryRoot: pc.RepositoryRoot}
-	// The id of the repository is read from its folder once; afterwards the register has it.
-	if pc.Storage == cluster.StorageServer && (pc.RepositoryID == "" || pc.RepositoryRoot != h.repositoryDir(pc)) {
+	switch {
+	case pc.Storage == cluster.StorageServer && (pc.RepositoryID == "" || pc.RepositoryRoot != h.repositoryDir(pc)):
+		// The id of the repository is read from its folder once; afterwards the register has it.
 		rep.RepositoryRoot = h.repositoryDir(pc)
 		if repo, err := repository.Open(rep.RepositoryRoot); err == nil {
 			rep.RepositoryID = repo.ID()
 		} else {
 			h.log.Warn("the repository folder of a client cannot be opened", "client", pc.Name, "error", err)
 		}
+	case pc.Storage == cluster.StorageFolder && pc.RepositoryRoot != pc.StoragePath:
+		// The repository is the shared folder, which only the client reaches; its id is not known here.
+		rep.RepositoryRoot, rep.RepositoryID = pc.StoragePath, ""
 	}
 	if restoreRoot == "" {
 		rep.RestoreRoot = pc.RestoreRoot

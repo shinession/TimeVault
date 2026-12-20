@@ -228,7 +228,7 @@ func (s *Server) routes() {
 	// The server-to-server API: the other servers of the group call it, signed with their key; no session, no CSRF token.
 	m.HandleFunc("POST "+cluster.PeerPath+"{op}", s.handlePeer)
 	// The calls of the clients on people's computers: JSON with a sign-in of their own as a bearer token (client_api.go).
-	m.HandleFunc("POST "+clientapi.Path+"{op}", s.handleClientAPI)
+	m.HandleFunc("POST "+clientapi.Path+"{op...}", s.handleClientAPI)
 }
 
 // --- Middleware ----------------------------------------------------------------

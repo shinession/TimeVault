@@ -15,13 +15,76 @@ const (
 	SyncEvery = 15
 )
 
-// The operations: the last part of the path.
+// The operations: the part of the path below Path.
 const (
-	OpHello  = "hello"
-	OpSignIn = "signin"
-	OpSync   = "sync"
-	OpRevoke = "revoke"
+	OpHello        = "hello"
+	OpSignIn       = "signin"
+	OpSync         = "sync"
+	OpRevoke       = "revoke"
+	OpSetup        = "setup"
+	OpSources      = "sources"
+	OpSourceAdd    = "sources/add"
+	OpSourceUpdate = "sources/update"
 )
+
+// Where the content of a client is (SetupRequest.Storage).
+const (
+	// StorageServer: in a repository folder of the host, for this client alone.
+	StorageServer = "server"
+	// StorageFolder: in a shared folder or NAS (\\server\share\folder) that the client writes and reads itself.
+	StorageFolder = "folder"
+)
+
+// SetupRequest chooses where the content of the client is. It can change only while the client has no backup.
+type SetupRequest struct {
+	Storage     string `json:"storage"`
+	StoragePath string `json:"storage_path,omitempty"`
+}
+
+// SetupAnswer is where the content of the client is now.
+type SetupAnswer struct {
+	Storage     string `json:"storage"`
+	StoragePath string `json:"storage_path,omitempty"`
+}
+
+// Source is a folder of the computer that the client backs up.
+type Source struct {
+	ID       int64    `json:"id"`
+	Name     string   `json:"name"`
+	RootPath string   `json:"root_path"`
+	Excludes []string `json:"excludes"`
+	Enabled  bool     `json:"enabled"`
+	// ScheduleMinutes is the time between automatic backups; absent: only when asked.
+	ScheduleMinutes *int `json:"schedule_minutes,omitempty"`
+	// MaxVersions is the most versions of one file that are kept, KeepDeletedDays how many days the versions of a deleted
+	// file are kept; absent: no limit.
+	MaxVersions     *int `json:"max_versions,omitempty"`
+	KeepDeletedDays *int `json:"keep_deleted_days,omitempty"`
+}
+
+// SourcesAnswer lists the folders of the client.
+type SourcesAnswer struct {
+	Sources []Source `json:"sources"`
+}
+
+// SourceRequest adds a folder (sources/add). The client checks on its disk that the folder is there; the host checks the
+// path and that it overlaps no other folder of the computer and not its restore folder. A limit of 0 means none.
+type SourceRequest struct {
+	Name            string   `json:"name"`
+	RootPath        string   `json:"root_path"`
+	Excludes        []string `json:"excludes,omitempty"`
+	ScheduleMinutes *int     `json:"schedule_minutes,omitempty"`
+	MaxVersions     *int     `json:"max_versions,omitempty"`
+	KeepDeletedDays *int     `json:"keep_deleted_days,omitempty"`
+}
+
+// SourceUpdateRequest changes a folder (sources/update): all of its settings are sent, as in SourceRequest, with whether
+// it is on. The folder itself can change only before its first backup; a limit cannot be lowered yet.
+type SourceUpdateRequest struct {
+	ID int64 `json:"id"`
+	SourceRequest
+	Enabled bool `json:"enabled"`
+}
 
 // HelloAnswer says who the host is. It needs no sign-in.
 type HelloAnswer struct {
@@ -105,6 +168,14 @@ const (
 	ErrOtherHost = "other_host"
 	// ErrUnauthenticated: the call has no sign-in, or one that is not known or has ended; sign in again.
 	ErrUnauthenticated = "unauthenticated"
+	// ErrNotFound: the client has no folder with that number.
+	ErrNotFound = "not_found"
+	// ErrStorageFixed: the client has backups already, so where its content is cannot change.
+	ErrStorageFixed = "storage_fixed"
+	// ErrLimitLowered: a limit of versions or days cannot be lowered yet.
+	ErrLimitLowered = "limit_lowered"
+	// ErrBusy: a backup of the folder runs; try again when it has ended.
+	ErrBusy = "busy"
 	// ErrInternal: the host failed; its log has the details.
 	ErrInternal = "internal"
 )

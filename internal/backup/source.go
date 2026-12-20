@@ -118,6 +118,20 @@ func (e *Engine) PrepareSourceUpdate(ctx context.Context, cur catalog.Source, re
 }
 
 func (e *Engine) prepare(ctx context.Context, req SourceRequest, actor string, cur *catalog.Source) (catalog.NewSource, error) {
+	return prepareWith(req, actor, cur, func(requested string) (string, error) { return e.checkRoot(ctx, requested, cur) })
+}
+
+// PrepareRemoteSource validates a request for a folder of another computer: a client on a person's computer, whose host
+// keeps the catalog and cannot look at that disk. The folder is checked as a path (an absolute path on a drive of the
+// computer, not a network share), against the other folders of that computer (others) and against its protected folders,
+// such as its restore folder; the client checks on its own disk that the folder is there. cur is the folder being changed,
+// nil for a new one; a folder that is the current one, or left empty, is kept.
+func PrepareRemoteSource(req SourceRequest, actor string, cur *catalog.Source, others []catalog.SourceSummary, protected []string) (catalog.NewSource, error) {
+	return prepareWith(req, actor, cur, func(requested string) (string, error) { return remoteRoot(requested, cur, others, protected) })
+}
+
+// prepareWith validates everything of a request but the folder, which checkRoot validates and returns cleaned.
+func prepareWith(req SourceRequest, actor string, cur *catalog.Source, checkRoot func(requested string) (string, error)) (catalog.NewSource, error) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" || len([]rune(name)) > 100 {
 		return catalog.NewSource{}, invalid("the name must be 1 to 100 characters")
@@ -142,7 +156,7 @@ func (e *Engine) prepare(ctx context.Context, req SourceRequest, actor string, c
 		}
 		requestedRoot = ""
 	}
-	root, err := e.checkRoot(ctx, requestedRoot, cur)
+	root, err := checkRoot(requestedRoot)
 	if err != nil {
 		return catalog.NewSource{}, err
 	}
@@ -230,4 +244,49 @@ func (e *Engine) checkRoot(ctx context.Context, requested string, cur *catalog.S
 		}
 	}
 	return root, nil
+}
+
+// maxRemoteRoot bounds the folder of another computer, as text.
+const maxRemoteRoot = 1024
+
+// remoteRoot validates the folder of a source of another computer as a path, without its disk (see PrepareRemoteSource).
+// The paths are compared as they are written: the junctions of that computer cannot be followed from here, which the client
+// does on its own disk.
+func remoteRoot(requested string, cur *catalog.Source, others []catalog.SourceSummary, protected []string) (string, error) {
+	root := strings.TrimSpace(requested)
+	if cur != nil && (root == "" || catalog.RootKey(root) == catalog.RootKey(cur.RootPath)) {
+		return cur.RootPath, nil
+	}
+	switch {
+	case strings.IndexFunc(root, unicode.IsControl) >= 0:
+		return "", invalid("the folder contains a control character")
+	case len(root) > maxRemoteRoot:
+		return "", invalid("the folder is longer than %d characters", maxRemoteRoot)
+	case !onADrive(root):
+		return "", invalid(`the folder must be an absolute path on a drive of the computer, such as C:\Users\ann\Documents`)
+	}
+	root = filepath.Clean(root)
+	for _, p := range protected {
+		if p != "" && pathutil.Overlaps(filepath.Clean(p), root) {
+			return "", invalid("the folder overlaps the folder %s, which is not backed up", p)
+		}
+	}
+	for _, other := range others {
+		if cur != nil && other.ID == cur.ID {
+			continue
+		}
+		if pathutil.Overlaps(filepath.Clean(other.RootPath), root) {
+			return "", invalid("the folder overlaps the source %q", other.Name)
+		}
+	}
+	return root, nil
+}
+
+// onADrive says whether p is an absolute path on a drive letter, such as C:\Users. A network share is not one.
+func onADrive(p string) bool {
+	if len(p) < 3 || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
+		return false
+	}
+	c := p[0] | 0x20
+	return c >= 'a' && c <= 'z'
 }

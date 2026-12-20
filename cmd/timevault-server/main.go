@@ -660,6 +660,7 @@ func runServe(exe string, again *restart) error {
 			log.Warn("this server cannot keep clients", "error", err)
 			clientHost = nil
 		} else {
+			defer clientHost.Close()
 			log.Info("this server keeps the clients on people's computers", "client_root", clientHost.Root())
 		}
 	}

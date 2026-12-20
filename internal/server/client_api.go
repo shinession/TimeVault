@@ -10,6 +10,8 @@ import (
 
 	"timevault/internal/audit"
 	"timevault/internal/auth"
+	"timevault/internal/backup"
+	"timevault/internal/catalog"
 	"timevault/internal/clientapi"
 	"timevault/internal/cluster"
 	"timevault/internal/host"
@@ -42,6 +44,14 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientSync(w, r)
 	case clientapi.OpRevoke:
 		s.clientRevoke(w, r)
+	case clientapi.OpSetup:
+		s.clientSetup(w, r)
+	case clientapi.OpSources:
+		s.clientSources(w, r)
+	case clientapi.OpSourceAdd:
+		s.clientSourceAdd(w, r)
+	case clientapi.OpSourceUpdate:
+		s.clientSourceUpdate(w, r)
 	default:
 		clientError(w, http.StatusNotFound, clientapi.ErrInvalidRequest, "no such operation")
 	}
@@ -86,6 +96,16 @@ func (s *Server) clientFailed(w http.ResponseWriter, r *http.Request, err error)
 		clientError(w, http.StatusForbidden, clientapi.ErrNotOwner, "that is not a computer of this account")
 	case errors.Is(err, host.ErrOtherHost):
 		clientError(w, http.StatusConflict, clientapi.ErrOtherHost, "this computer is kept by another server of the group: sign in there")
+	case errors.Is(err, backup.ErrInvalidSource):
+		clientError(w, http.StatusBadRequest, clientapi.ErrInvalidRequest, strings.TrimPrefix(err.Error(), "invalid source: "))
+	case errors.Is(err, host.ErrNoSuchSource):
+		clientError(w, http.StatusNotFound, clientapi.ErrNotFound, "this computer has no such folder")
+	case errors.Is(err, host.ErrStorageFixed):
+		clientError(w, http.StatusConflict, clientapi.ErrStorageFixed, "the content of this computer is stored already, so its place cannot change")
+	case errors.Is(err, host.ErrLimitLowered):
+		clientError(w, http.StatusConflict, clientapi.ErrLimitLowered, "a limit of versions or days cannot be lowered yet")
+	case errors.Is(err, catalog.ErrBusy):
+		clientError(w, http.StatusConflict, clientapi.ErrBusy, "a backup of this folder runs: try again when it has ended")
 	default:
 		id := newID()
 		noteRef(r.Context(), id)
@@ -207,4 +227,81 @@ func (s *Server) clientRevoke(w http.ResponseWriter, r *http.Request) {
 	s.svc.Audit(r.Context(), audit.Event{Actor: pc.Owner, Action: audit.ActionLogout, RemoteAddr: s.clientIP(r),
 		Detail: map[string]any{"method": "client", "client": pc.Name}})
 	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// clientSetup chooses where the content of the client is.
+func (s *Server) clientSetup(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.SetupRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	pc, err := s.opts.Host.Setup(r.Context(), bearer(r), in.Storage, in.StoragePath)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	noteUser(r.Context(), pc.Owner)
+	writeJSON(w, http.StatusOK, clientapi.SetupAnswer{Storage: pc.Storage, StoragePath: pc.StoragePath})
+}
+
+// clientSource is a folder of a client as the protocol shows it.
+func clientSource(src catalog.Source) clientapi.Source {
+	excludes := src.Excludes
+	if excludes == nil {
+		excludes = []string{}
+	}
+	return clientapi.Source{ID: src.ID, Name: src.Name, RootPath: src.RootPath, Excludes: excludes, Enabled: src.Enabled,
+		ScheduleMinutes: src.ScheduleMinutes, MaxVersions: src.MaxVersions, KeepDeletedDays: src.KeepDeletedDays}
+}
+
+func hostSource(in clientapi.SourceRequest) host.SourceRequest {
+	return host.SourceRequest{Name: in.Name, RootPath: in.RootPath, Excludes: in.Excludes, ScheduleMinutes: in.ScheduleMinutes,
+		MaxVersions: in.MaxVersions, KeepDeleted: in.KeepDeletedDays}
+}
+
+// clientSources lists the folders of the client.
+func (s *Server) clientSources(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	pc, list, err := s.opts.Host.Sources(r.Context(), bearer(r))
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	noteUser(r.Context(), pc.Owner)
+	out := clientapi.SourcesAnswer{Sources: make([]clientapi.Source, 0, len(list))}
+	for _, src := range list {
+		out.Sources = append(out.Sources, clientSource(src.Source))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// clientSourceAdd adds a folder of the computer.
+func (s *Server) clientSourceAdd(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.SourceRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	src, err := s.opts.Host.AddSource(r.Context(), bearer(r), hostSource(in))
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientSource(src))
+}
+
+// clientSourceUpdate changes a folder of the computer.
+func (s *Server) clientSourceUpdate(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.SourceUpdateRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	src, err := s.opts.Host.UpdateSource(r.Context(), bearer(r), in.ID, hostSource(in.SourceRequest), in.Enabled)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientSource(src))
 }

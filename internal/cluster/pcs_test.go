@@ -436,7 +436,7 @@ func TestAHostWithTheDocumentedGrantsCanKeepClients(t *testing.T) {
 		`GRANT USAGE ON SCHEMA ` + schema + ` TO ` + role,
 		`GRANT SELECT, INSERT ON ` + schema + `.servers TO ` + role,
 		`GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, restore_display_root, last_seen, api_url, public_key, api,
-			computer, machine, used_bytes) ON ` + schema + `.servers TO ` + role,
+			computer, machine, used_bytes, storage, storage_path) ON ` + schema + `.servers TO ` + role,
 		`GRANT SELECT, INSERT, UPDATE, DELETE ON ` + schema + `.client_accounts, ` + schema + `.client_tokens TO ` + role,
 	} {
 		if _, err := admin.Exec(ctx, stmt); err != nil {
@@ -481,6 +481,9 @@ func TestAHostWithTheDocumentedGrantsCanKeepClients(t *testing.T) {
 	}
 	if _, err := reg.PCs(ctx, ""); err != nil {
 		t.Fatalf("PCs as the host: %v", err)
+	}
+	if err := reg.SetPCStorage(ctx, pc.Name, cluster.StorageFolder, `\\nas\pc`); err != nil {
+		t.Fatalf("SetPCStorage as the host: %v", err)
 	}
 	if _, err := reg.Accounts(ctx); err != nil {
 		t.Fatalf("Accounts as the host: %v", err)

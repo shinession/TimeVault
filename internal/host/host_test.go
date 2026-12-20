@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"timevault/internal/backup"
 	"timevault/internal/catalog"
 	"timevault/internal/cluster"
 	"timevault/internal/db"
@@ -251,5 +252,137 @@ func TestAHostNeedsTheRegisterOfVersion3AndAFolder(t *testing.T) {
 	}
 	if _, err := host.New(host.Options{Registry: cluster.NewRegistry(e.admin, "tvtest_reg_nowhere"), Name: "alpha", URL: e.url, Root: t.TempDir()}); !errors.Is(err, cluster.ErrRegisterTooOld) {
 		t.Fatalf("New with a register that was not detected = %v, want ErrRegisterTooOld", err)
+	}
+}
+
+// beginPoint starts a recovery point of a folder of a client, as a backup does: from then on the client has a backup.
+func beginPoint(t *testing.T, pool *pgxpool.Pool, sourceID int64) {
+	t.Helper()
+	cat := catalog.NewStore(pool)
+	lock, err := cat.LockSource(ctx, sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Unlock()
+	if _, _, err := cat.BeginPoint(ctx, lock); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetupChoosesWhereTheContentOfAClientIs(t *testing.T) {
+	e := newEnv(t)
+	s, err := e.signIn("E100", "PC", "A", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.PC.Storage != cluster.StorageServer {
+		t.Fatalf("a new client keeps its content on %q, want the server", s.PC.Storage)
+	}
+	pc, err := e.host.Setup(ctx, s.Token, cluster.StorageFolder, `//NAS/backup/ann/`)
+	if err != nil || pc.Storage != cluster.StorageFolder || pc.StoragePath != `\\NAS\backup\ann` || pc.RepositoryRoot != pc.StoragePath || pc.RepositoryID != "" {
+		t.Fatalf("Setup with a shared folder = %+v, %v", pc, err)
+	}
+	for what, c := range map[string][2]string{
+		"a shared folder that is no share": {cluster.StorageFolder, `C:\Backup`},
+		"a path with the server":           {cluster.StorageServer, `\\nas\x`},
+		"another kind of storage":          {"cloud", ""},
+	} {
+		if _, err := e.host.Setup(ctx, s.Token, c[0], c[1]); !errors.Is(err, host.ErrInvalid) {
+			t.Errorf("Setup with %s = %v, want ErrInvalid", what, err)
+		}
+	}
+	if pc, err = e.host.Setup(ctx, s.Token, cluster.StorageServer, ""); err != nil || pc.Storage != cluster.StorageServer ||
+		pc.RepositoryRoot != filepath.Join(e.host.Root(), pc.Name) || pc.RepositoryID == "" {
+		t.Fatalf("Setup back to the server = %+v, %v", pc, err)
+	}
+
+	// Once there is a backup, the place of the content is fixed.
+	src, err := e.host.AddSource(ctx, s.Token, host.SourceRequest{Name: "Documents", RootPath: `C:\Users\ann\Documents`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beginPoint(t, e.catalogOf(pc), src.ID)
+	if _, err := e.host.Setup(ctx, s.Token, cluster.StorageFolder, `\\nas\backup\ann`); !errors.Is(err, host.ErrStorageFixed) {
+		t.Fatalf("Setup after a backup = %v, want ErrStorageFixed", err)
+	}
+	if pc, err = e.host.Setup(ctx, s.Token, cluster.StorageServer, ""); err != nil || pc.Storage != cluster.StorageServer {
+		t.Fatalf("Setup to where it is already = %+v, %v; want nothing to change", pc, err)
+	}
+}
+
+func TestTheFoldersOfAClient(t *testing.T) {
+	e := newEnv(t)
+	s, err := e.signIn("E100", "PC", "A", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.host.Sync(ctx, s.Token, host.Presence{Version: "1.4.0", RestoreRoot: `D:\Restores`}); err != nil {
+		t.Fatal(err)
+	}
+	hourly, ten := 60, 10
+	docs, err := e.host.AddSource(ctx, s.Token, host.SourceRequest{Name: "Documents", RootPath: `C:\Users\ann\Documents`,
+		Excludes: []string{"*.tmp"}, ScheduleMinutes: &hourly, MaxVersions: &ten})
+	if err != nil || docs.Name != "Documents" || !docs.Enabled || docs.CreatedBy != "E100" || docs.ScheduleMinutes == nil || *docs.ScheduleMinutes != 60 {
+		t.Fatalf("AddSource = %+v, %v", docs, err)
+	}
+	for what, root := range map[string]string{
+		"a folder inside another one": `C:\Users\ann\Documents\Work`,
+		"the restore folder":          `D:\Restores`,
+		"a network share":             `\\nas\ann`,
+	} {
+		if _, err := e.host.AddSource(ctx, s.Token, host.SourceRequest{Name: "X", RootPath: root}); !errors.Is(err, backup.ErrInvalidSource) {
+			t.Errorf("AddSource with %s = %v, want ErrInvalidSource", what, err)
+		}
+	}
+	pics, err := e.host.AddSource(ctx, s.Token, host.SourceRequest{Name: "Pictures", RootPath: `C:\Users\ann\Pictures`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, list, err := e.host.Sources(ctx, s.Token); err != nil || len(list) != 2 {
+		t.Fatalf("Sources = %d, %v", len(list), err)
+	}
+
+	// Renamed, switched off, and the folder changed before the first backup.
+	got, err := e.host.UpdateSource(ctx, s.Token, pics.ID, host.SourceRequest{Name: "Photos", RootPath: `E:\Photos`}, false)
+	if err != nil || got.Name != "Photos" || got.RootPath != `E:\Photos` || got.Enabled || got.MaxVersions != nil {
+		t.Fatalf("UpdateSource = %+v, %v", got, err)
+	}
+	// A limit is raised; a lower one, or one on a folder that had none, would delete versions and is refused for now.
+	twenty := 20
+	if got, err := e.host.UpdateSource(ctx, s.Token, docs.ID, host.SourceRequest{Name: "Documents", Excludes: []string{"*.tmp"}, ScheduleMinutes: &hourly, MaxVersions: &twenty}, true); err != nil || got.MaxVersions == nil || *got.MaxVersions != 20 {
+		t.Fatalf("raising a limit = %+v, %v", got, err)
+	}
+	for what, c := range map[string]struct {
+		id  int64
+		max *int
+	}{"a lower limit": {docs.ID, &ten}, "a limit on a folder that had none": {pics.ID, &ten}} {
+		if _, err := e.host.UpdateSource(ctx, s.Token, c.id, host.SourceRequest{Name: "X", MaxVersions: c.max}, true); !errors.Is(err, host.ErrLimitLowered) {
+			t.Errorf("%s = %v, want ErrLimitLowered", what, err)
+		}
+	}
+	// An update sends every setting: a limit left out is no limit, which is a raise.
+	if got, err := e.host.UpdateSource(ctx, s.Token, docs.ID, host.SourceRequest{Name: "Documents", Excludes: []string{"*.tmp"}}, true); err != nil || got.MaxVersions != nil || got.ScheduleMinutes != nil {
+		t.Fatalf("an update without the limit and the schedule = %+v, %v; want both gone", got, err)
+	}
+	if _, err := e.host.UpdateSource(ctx, s.Token, 9999, host.SourceRequest{Name: "X"}, true); !errors.Is(err, host.ErrNoSuchSource) {
+		t.Fatalf("UpdateSource of a folder that does not exist = %v, want ErrNoSuchSource", err)
+	}
+	// After the first backup the folder is fixed; the rest can still change.
+	beginPoint(t, e.catalogOf(s.PC), pics.ID)
+	if _, err := e.host.UpdateSource(ctx, s.Token, pics.ID, host.SourceRequest{Name: "Photos", RootPath: `F:\Photos`}, true); !errors.Is(err, backup.ErrInvalidSource) {
+		t.Fatalf("changing the folder after a backup = %v, want ErrInvalidSource", err)
+	}
+	if got, err = e.host.UpdateSource(ctx, s.Token, pics.ID, host.SourceRequest{Name: "Photos 2"}, true); err != nil || got.Name != "Photos 2" || !got.Enabled || got.RootPath != `E:\Photos` {
+		t.Fatalf("a change after a backup that keeps the folder = %+v, %v", got, err)
+	}
+
+	// What happened to the folders is in the audit trail of the client, by its owner.
+	var creates, updates int
+	if err := e.catalogOf(s.PC).QueryRow(ctx, `SELECT count(*) FILTER (WHERE action = 'source.create'), count(*) FILTER (WHERE action = 'source.update')
+		FROM audit_events WHERE actor = 'E100'`).Scan(&creates, &updates); err != nil || creates != 2 || updates != 4 {
+		t.Fatalf("audit events of the client = %d created, %d updated, %v; want 2 and 4", creates, updates, err)
+	}
+	if _, _, err := e.host.Sources(ctx, s.Token+"x"); !errors.Is(err, cluster.ErrUnknownToken) {
+		t.Fatalf("Sources with a wrong sign-in = %v", err)
 	}
 }

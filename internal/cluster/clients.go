@@ -624,3 +624,29 @@ func (r *Registry) TakeOver(ctx context.Context, client, owner, computer, machin
 	}
 	return token, nil
 }
+
+// SetPCStorage changes where the content of a client is: StorageServer (path empty) or StorageFolder with the shared
+// folder that the client writes itself. The host allows it only while the client has no backup, because the content that
+// is stored already would be left behind.
+func (r *Registry) SetPCStorage(ctx context.Context, name, storage, path string) error {
+	if err := r.needClients(); err != nil {
+		return err
+	}
+	path, err := cleanText("shared folder", path, storage == StorageFolder, 1024)
+	switch {
+	case err != nil:
+		return err
+	case storage != StorageServer && storage != StorageFolder:
+		return fmt.Errorf("cluster: %q is not a kind of storage", storage)
+	case storage == StorageServer && path != "":
+		return errors.New("cluster: a client whose content is on its host has no shared folder")
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE `+r.table()+` SET storage = $2, storage_path = $3 WHERE name = $1 AND kind = 'client'`, name, storage, path)
+	if err != nil {
+		return fmt.Errorf("cluster: change the storage of the client %s: %w", name, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrUnknownPC
+	}
+	return nil
+}

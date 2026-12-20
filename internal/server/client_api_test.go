@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -227,5 +228,80 @@ func TestAServerThatKeepsNoClientsSaysSo(t *testing.T) {
 	var e clientapi.Error
 	if status := h.call(clientapi.OpSignIn, clientapi.SignInRequest{Login: userID, Password: "alice-secret"}, "", &e); status != http.StatusNotFound || e.Key != clientapi.ErrNotAHost {
 		t.Fatalf("a sign-in = %d %+v, want 404 not_a_host", status, e)
+	}
+}
+
+// signInClient signs a computer of userID in and returns its sign-in.
+func (hh *hostHarness) signInClient(computer string) clientapi.SignInAnswer {
+	hh.t.Helper()
+	var in clientapi.SignInAnswer
+	req := clientapi.SignInRequest{Login: userID, Password: "alice-secret", Computer: computer + "-" + hh.tag,
+		Machine: cluster.MachineHash(computer + hh.tag), Version: "1.4.0"}
+	if status := hh.call(clientapi.OpSignIn, req, "", &in); status != http.StatusOK || in.Token == "" {
+		hh.t.Fatalf("sign-in = %d %+v", status, in)
+	}
+	return in
+}
+
+func TestAClientSetsUpWhereItsContentIsAndItsFolders(t *testing.T) {
+	h := newHostHarness(t)
+	in := h.signInClient("PC")
+
+	var setup clientapi.SetupAnswer
+	if status := h.call(clientapi.OpSetup, clientapi.SetupRequest{Storage: clientapi.StorageFolder, StoragePath: `\\nas\backup\alice`}, in.Token, &setup); status != http.StatusOK ||
+		setup.Storage != clientapi.StorageFolder || setup.StoragePath != `\\nas\backup\alice` {
+		t.Fatalf("setup = %d %+v", status, setup)
+	}
+	var e clientapi.Error
+	if status := h.call(clientapi.OpSetup, clientapi.SetupRequest{Storage: clientapi.StorageFolder, StoragePath: `C:\x`}, in.Token, &e); status != http.StatusBadRequest || e.Key != clientapi.ErrInvalidRequest {
+		t.Fatalf("setup with a folder that is no share = %d %+v", status, e)
+	}
+
+	var docs clientapi.Source
+	if status := h.call(clientapi.OpSourceAdd, clientapi.SourceRequest{Name: "Documents", RootPath: `C:\Users\alice\Documents`, Excludes: []string{"*.tmp"}}, in.Token, &docs); status != http.StatusOK ||
+		docs.ID == 0 || docs.Name != "Documents" || !docs.Enabled || len(docs.Excludes) != 1 {
+		t.Fatalf("sources/add = %d %+v", status, docs)
+	}
+	e = clientapi.Error{}
+	if status := h.call(clientapi.OpSourceAdd, clientapi.SourceRequest{Name: "Work", RootPath: `C:\Users\alice\Documents\Work`}, in.Token, &e); status != http.StatusBadRequest ||
+		e.Key != clientapi.ErrInvalidRequest || !strings.Contains(e.Message, "overlaps") {
+		t.Fatalf("sources/add of a folder inside another = %d %+v", status, e)
+	}
+
+	var upd clientapi.Source
+	req := clientapi.SourceUpdateRequest{ID: docs.ID, SourceRequest: clientapi.SourceRequest{Name: "My documents", RootPath: docs.RootPath}, Enabled: false}
+	if status := h.call(clientapi.OpSourceUpdate, req, in.Token, &upd); status != http.StatusOK || upd.Name != "My documents" || upd.Enabled || len(upd.Excludes) != 0 {
+		t.Fatalf("sources/update = %d %+v", status, upd)
+	}
+	ten := 10
+	for what, c := range map[string]struct {
+		req    clientapi.SourceUpdateRequest
+		status int
+		key    string
+	}{
+		"a folder that does not exist":      {clientapi.SourceUpdateRequest{ID: 9999, SourceRequest: clientapi.SourceRequest{Name: "X"}}, http.StatusNotFound, clientapi.ErrNotFound},
+		"a limit on a folder that had none": {clientapi.SourceUpdateRequest{ID: docs.ID, SourceRequest: clientapi.SourceRequest{Name: "X", MaxVersions: &ten}}, http.StatusConflict, clientapi.ErrLimitLowered},
+	} {
+		e = clientapi.Error{}
+		if status := h.call(clientapi.OpSourceUpdate, c.req, in.Token, &e); status != c.status || e.Key != c.key {
+			t.Errorf("sources/update with %s = %d %+v, want %d %s", what, status, e, c.status, c.key)
+		}
+	}
+
+	var list clientapi.SourcesAnswer
+	if status := h.call(clientapi.OpSources, struct{}{}, in.Token, &list); status != http.StatusOK || len(list.Sources) != 1 || list.Sources[0].Name != "My documents" {
+		t.Fatalf("sources = %d %+v", status, list)
+	}
+	e = clientapi.Error{}
+	if status := h.call(clientapi.OpSources, struct{}{}, "", &e); status != http.StatusUnauthorized || e.Key != clientapi.ErrUnauthenticated {
+		t.Fatalf("sources without a sign-in = %d %+v", status, e)
+	}
+	e = clientapi.Error{}
+	if status := h.call("sources/remove", struct{}{}, in.Token, &e); status != http.StatusNotFound || e.Key != clientapi.ErrInvalidRequest {
+		t.Fatalf("an operation that does not exist = %d %+v", status, e)
+	}
+	// The folders of the client are not folders of the host.
+	if n, err := countRows(h.env.Pool, "sources"); err != nil || n != 1 {
+		t.Fatalf("folders of the host = %d, %v; want only its own", n, err)
 	}
 }
