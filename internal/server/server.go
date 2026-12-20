@@ -193,6 +193,8 @@ func limitBodies(next http.Handler) http.Handler {
 			limit = clientapi.MaxPiece
 		case p == clientapi.Path+clientapi.OpContentList:
 			limit = clientapi.MaxListBody
+		case p == clientapi.Path+clientapi.OpAnswer:
+			limit = clientapi.MaxAnswerBody
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
@@ -661,8 +663,8 @@ func classify(err error) (int, string) {
 		return http.StatusServiceUnavailable, "errors.peer_not_callable"
 	case errors.Is(err, cluster.ErrNoKey):
 		return http.StatusServiceUnavailable, "errors.peer_no_key"
-	case errors.Is(err, errClientLive):
-		return http.StatusConflict, "errors.client_live"
+	case errors.Is(err, errComputerOffline):
+		return http.StatusServiceUnavailable, "errors.client_offline"
 	case errors.Is(err, cluster.ErrPeerBusy):
 		return http.StatusServiceUnavailable, "errors.peer_busy"
 	case errors.Is(err, cluster.ErrPeerUnreachable):

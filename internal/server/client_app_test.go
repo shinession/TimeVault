@@ -53,11 +53,17 @@ type program struct {
 
 func newProgram(t *testing.T, h *hostHarness, version string, tune func(*clientapp.Options)) *program {
 	t.Helper()
+	return newProgramTagged(t, h.tag, version, tune)
+}
+
+// newProgramTagged is the program of the computer PC-<tag>.
+func newProgramTagged(t *testing.T, tag, version string, tune func(*clientapp.Options)) *program {
+	t.Helper()
 	store, err := clientapp.OpenStore(t.TempDir(), sealer{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := clientapp.Options{Store: store, Version: version, Computer: "PC-" + h.tag, MachineID: "machine-" + h.tag,
+	o := clientapp.Options{Store: store, Version: version, Computer: "PC-" + tag, MachineID: "machine-" + tag,
 		DefaultRestoreRoot: filepath.Join(t.TempDir(), "Restores"), RunnerRetry: 100 * time.Millisecond, SSOEvery: 20 * time.Millisecond}
 	if tune != nil {
 		tune(&o)

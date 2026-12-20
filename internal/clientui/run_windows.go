@@ -26,6 +26,8 @@ import (
 
 	"timevault/internal/backup"
 	"timevault/internal/clientapp"
+	"timevault/internal/ntfsindex"
+	"timevault/internal/search"
 	"timevault/internal/vss"
 )
 
@@ -124,6 +126,13 @@ func Run(o Options) int {
 				return nil, err
 			}
 			return s, nil
+		},
+		// The search index of the computer: the NTFS index of the server, over the monitored folders, when the person
+		// switched the search on.
+		Index: func(ctx context.Context, roots func(context.Context) ([]string, error)) search.Provider {
+			index := ntfsindex.New(ntfsindex.Config{Roots: roots, Log: log})
+			go index.Run(ctx)
+			return search.NewNTFS(index)
 		},
 		Update:    clientapp.SelfUpdate(store, o.Exe, o.Version),
 		Restart:   func() { u.post(wmRestart) },
@@ -512,6 +521,7 @@ func (u *ui) bind(w webview2.WebView) error {
 		"tvSetStorage":     func(kind, path string) error { return a.SetStorage(kind, path) },
 		"tvSetRestoreRoot": func(path string) error { return a.SetRestoreRoot(path) },
 		"tvSetSnapshots":   func(on bool) error { return a.SetSnapshots(on) },
+		"tvSetSearchable":  func(on bool) error { return a.SetSearchable(on) },
 		"tvSetAutostart":   func(on bool) error { return a.SetAutostart(on) },
 		"tvSetLanguage":    func(lang string) error { return a.SetLanguage(lang) },
 		"tvRefresh":        func() { a.Refresh() },

@@ -127,7 +127,8 @@ func (h *Host) StartBackup(ctx context.Context, token string, sourceID int64, re
 }
 
 // StartBackupAs queues a backup of a folder of a client for actor: the computer itself (its owner), or a person on the
-// pages of this server who may back the folder up. The computer runs it when it next asks (within SyncEvery).
+// pages of this server who may back the folder up. A computer that listens is woken up and runs it at once; another one
+// when it next asks (within SyncEvery).
 func (h *Host) StartBackupAs(ctx context.Context, pc cluster.PC, actor string, sourceID int64, rehash, scheduled bool) (jobs.Job, bool, error) {
 	pool, err := h.ready(ctx, pc)
 	if err != nil {
@@ -151,6 +152,7 @@ func (h *Host) StartBackupAs(ctx context.Context, pc cluster.PC, actor string, s
 		id := src.ID
 		_ = audit.New(pool, h.log).Record(ctx, audit.Event{Actor: actor, Action: audit.ActionBackupRequest, TargetType: "source",
 			TargetID: fmt.Sprint(id), SourceID: &id, Detail: map[string]any{"job": job.ID, "rehash": rehash, "scheduled": scheduled, "client": pc.Name}})
+		h.Wake(pc.Name)
 	}
 	return job, created, nil
 }

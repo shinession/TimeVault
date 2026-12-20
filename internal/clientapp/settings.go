@@ -43,6 +43,9 @@ type Settings struct {
 	// Snapshots: backups read the folders from a snapshot of their volume (VSS), so that files in use are backed up.
 	// Off unless the person switches it on (docs/client-plan.md, 6).
 	Snapshots bool `json:"snapshots,omitempty"`
+	// Searchable: the computer keeps an index of its monitored folders (the NTFS index), so that the pages can search
+	// them and show the sizes of folders (1.5.0). It reads the disk directly; off unless the person switches it on.
+	Searchable bool `json:"searchable,omitempty"`
 	// AutostartSet: the program has set up its start with Windows once; after that it is the person's choice.
 	AutostartSet bool `json:"autostart_set,omitempty"`
 	// Language of the window: "" (that of Windows), en or zh.
@@ -71,7 +74,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	for _, k := range []string{"host", "host_name", "client", "owner", "owner_name", "token", "restore_root", "snapshots",
-		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at"} {
+		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at", "searchable"} {
 		delete(all, k)
 	}
 	*s = Settings(p)

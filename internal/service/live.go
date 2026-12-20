@@ -13,6 +13,7 @@ import (
 	"timevault/internal/catalog"
 	"timevault/internal/listing"
 	"timevault/internal/pathutil"
+	"timevault/internal/search"
 )
 
 // LiveStatus compares an item on disk with the newest recovery point.
@@ -81,13 +82,25 @@ func (s *Service) BrowseLive(ctx context.Context, src catalog.Source, rel string
 // backup are listed separately, because that is where a lost file is found
 // again; they follow the type filter of o but not its order or window.
 func (s *Service) ListLive(ctx context.Context, src catalog.Source, rel string, o listing.Options) (LiveListing, error) {
-	rel, err := pathutil.CleanRel(rel)
+	rel, live, hidden, err := ReadLiveDir(src.RootPath, rel)
 	if err != nil {
 		return LiveListing{}, err
 	}
-	root, err := os.OpenRoot(src.RootPath)
+	s.fillFolderSizes(ctx, live, filepath.Join(src.RootPath, filepath.FromSlash(rel)))
+	return s.CompleteLive(ctx, src, rel, live, hidden, o)
+}
+
+// ReadLiveDir reads one folder of a monitored folder as it is on the disk: the items whose names a backup can store,
+// without their status, and how many it left out (hidden). It is read through os.Root, so a crafted path can never leave
+// the monitored folder. The program on a person's computer reads its folders with it for the live view of its host.
+func ReadLiveDir(rootPath, rel string) (cleaned string, entries []LiveEntry, hidden int, err error) {
+	rel, err = pathutil.CleanRel(rel)
 	if err != nil {
-		return LiveListing{}, fmt.Errorf("%w: %v", ErrSourceUnavailable, err)
+		return "", nil, 0, err
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return "", nil, 0, fmt.Errorf("%w: %v", ErrSourceUnavailable, err)
 	}
 	defer root.Close()
 
@@ -97,34 +110,30 @@ func (s *Service) ListLive(ctx context.Context, src catalog.Source, rel string, 
 	}
 	dir, err := root.Open(osRel)
 	if errors.Is(err, fs.ErrNotExist) {
-		return LiveListing{}, ErrNotFound
+		return "", nil, 0, ErrNotFound
 	}
 	if err != nil {
-		return LiveListing{}, fmt.Errorf("%w: %v", ErrSourceUnavailable, err)
+		return "", nil, 0, fmt.Errorf("%w: %v", ErrSourceUnavailable, err)
 	}
 	defer dir.Close()
 	if st, err := dir.Stat(); err != nil || !st.IsDir() {
-		return LiveListing{}, ErrNotFound
+		return "", nil, 0, ErrNotFound
 	}
 	dirEntries, err := dir.ReadDir(-1)
 	if err != nil {
-		return LiveListing{}, fmt.Errorf("%w: %v", ErrSourceUnavailable, err)
+		return "", nil, 0, fmt.Errorf("%w: %v", ErrSourceUnavailable, err)
 	}
-
-	out := LiveListing{Rel: rel, NextOffset: -1}
 	live := make([]LiveEntry, 0, len(dirEntries))
-	present := make(map[string]struct{}, len(dirEntries))
 	for _, de := range dirEntries {
 		name := de.Name()
 		if pathutil.ValidateName(name) != nil {
-			out.Hidden++
+			hidden++
 			continue
 		}
 		info, err := de.Info()
 		if err != nil {
 			continue
 		}
-		present[name] = struct{}{}
 		mode := info.Mode()
 		e := LiveEntry{Name: name, IsDir: mode.IsDir(), ModTime: info.ModTime()}
 		switch {
@@ -135,13 +144,23 @@ func (s *Service) ListLive(ctx context.Context, src catalog.Source, rel string, 
 		}
 		live = append(live, e)
 	}
-	s.fillFolderSizes(ctx, live, filepath.Join(src.RootPath, osRel))
+	return rel, live, hidden, nil
+}
 
+// CompleteLive marks the items of a folder as it is on the disk (ReadLiveDir) against the newest recovery point of the
+// monitored folder, lists what was deleted since, and cuts the page as o says. The reader of a person's computer does it
+// on the host with the folder that the computer read.
+func (r *Reader) CompleteLive(ctx context.Context, src catalog.Source, rel string, live []LiveEntry, hidden int, o listing.Options) (LiveListing, error) {
+	out := LiveListing{Rel: rel, NextOffset: -1, Hidden: hidden}
+	present := make(map[string]struct{}, len(live))
+	for _, e := range live {
+		present[e.Name] = struct{}{}
+	}
 	var previous map[string]catalog.Entry
-	if latest, err := s.cat.LatestCommitted(ctx, src.ID); err == nil {
+	if latest, err := r.cat.LatestCommitted(ctx, src.ID); err == nil {
 		out.Latest = &latest
-		if dirEntry, err := s.cat.ResolveAt(ctx, src.ID, latest.Seq, rel); err == nil && dirEntry.IsDir {
-			if previous, err = s.cat.ChildrenAt(ctx, dirEntry.NodeID, latest.Seq); err != nil {
+		if dirEntry, err := r.cat.ResolveAt(ctx, src.ID, latest.Seq, rel); err == nil && dirEntry.IsDir {
+			if previous, err = r.cat.ChildrenAt(ctx, dirEntry.NodeID, latest.Seq); err != nil {
 				return LiveListing{}, err
 			}
 		}
@@ -185,6 +204,28 @@ func liveView(e LiveEntry) listing.View {
 		v.MTimeNS = e.ModTime.UnixNano()
 	}
 	return v
+}
+
+// FillFolderSizes gives the folders of a listing the sizes that a search provider holds for them, without the cache of a
+// Service: for the program on a person's computer.
+func FillFolderSizes(ctx context.Context, p search.Provider, entries []LiveEntry, dir string) {
+	lister, ok := p.(search.FolderLister)
+	if !ok {
+		return
+	}
+	folders, _, err := lister.Subfolders(ctx, dir, 0)
+	if err != nil {
+		return
+	}
+	sizes := make(map[string]int64, len(folders))
+	for _, f := range folders {
+		sizes[pathutil.NameKey(f.Name)] = f.Size
+	}
+	for i := range entries {
+		if size, ok := sizes[pathutil.NameKey(entries[i].Name)]; entries[i].IsDir && ok && size >= 0 {
+			entries[i].Size, entries[i].SizeKnown = size, true
+		}
+	}
 }
 
 // fillFolderSizes gives the folders of a listing the size the search engine holds for them. The disk lists a

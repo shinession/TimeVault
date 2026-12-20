@@ -146,7 +146,7 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess aut
 // points to the history, which is read from the database.
 func peerProblem(err error) bool {
 	for _, e := range []error{cluster.ErrPeerOffline, cluster.ErrPeerNotCallable, cluster.ErrNoKey, cluster.ErrPeerUnreachable,
-		cluster.ErrPeerBusy, errPeerRefused, errLocalAdminElsewhere, errClientLive} {
+		cluster.ErrPeerBusy, errPeerRefused, errLocalAdminElsewhere, errComputerOffline} {
 		if errors.Is(err, e) {
 			return true
 		}
@@ -158,7 +158,7 @@ func peerProblem(err error) bool {
 func (s *Server) peerNote(p *Page, err error) string {
 	_, key := classify(err)
 	if !errors.Is(err, cluster.ErrPeerOffline) && !errors.Is(err, errLocalAdminElsewhere) && !errors.Is(err, cluster.ErrPeerNotCallable) &&
-		!errors.Is(err, errClientLive) {
+		!errors.Is(err, errComputerOffline) {
 		s.log.Warn("the live view of another server's folder could not be asked of that server", "server", p.Scope, "error", err)
 	}
 	return p.T(key)

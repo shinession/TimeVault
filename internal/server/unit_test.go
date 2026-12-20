@@ -160,7 +160,7 @@ func TestVocabulariesAreTranslated(t *testing.T) {
 func TestErrorKeysExist(t *testing.T) {
 	for _, key := range []string{"errors.generic", "errors.internal", "errors.not_found", "errors.bad_path", "errors.csrf", "errors.forbidden", "errors.restore_disabled",
 		"errors.not_restorable", "errors.stale_preview", "errors.not_confirmed", "errors.blocked", "errors.source_unavailable", "errors.source_disabled", "errors.source_busy",
-		"errors.client_live"} {
+		"errors.client_offline"} {
 		if !messageExists(key) {
 			t.Errorf("missing %s", key)
 		}

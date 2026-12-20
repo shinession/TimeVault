@@ -37,7 +37,7 @@ var clientsEN = map[string]string{
 	"flash.client_account_saved":   "The account was saved.",
 	"flash.client_account_removed": "The account was taken away. Its computers and their backups stay.",
 	"auditaction.client.account":   "Account for computers changed",
-	"errors.client_live":           "The current files of a computer are not shown here yet, only the history of its folders: open it in the Time Machine.",
+	"errors.client_offline":        "The computer is not connected now, so its current files cannot be shown: its history is in the Time Machine.",
 }
 
 var clientsZH = map[string]string{
@@ -67,5 +67,5 @@ var clientsZH = map[string]string{
 	"flash.client_account_saved":   "账号已保存。",
 	"flash.client_account_removed": "已取消该账号的开通。它的电脑及其备份保留。",
 	"auditaction.client.account":   "修改电脑备份账号",
-	"errors.client_live":           "这里还不显示电脑上的当前文件，只显示其文件夹的历史：请在时光机中打开。",
+	"errors.client_offline":        "这台电脑现在没有连接，所以无法显示它上面的当前文件：它的历史在时光机中。",
 }

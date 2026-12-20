@@ -687,9 +687,15 @@ var ErrSearchUnavailable = errors.New("search is unavailable")
 
 // Search runs a bounded search confined to a source.
 func (s *Service) Search(ctx context.Context, src catalog.Source, text string, offset, limit int) (SearchPage, error) {
-	page, err := s.search.Search(ctx, search.Query{Text: text, Root: src.RootPath, Offset: offset, Limit: limit})
+	return SearchIn(ctx, s.search, src.RootPath, text, offset, limit)
+}
+
+// SearchIn runs a bounded search of a provider confined to the folder root, with the hits relative to it: the search of a
+// Service, and of the program on a person's computer for its host.
+func SearchIn(ctx context.Context, p search.Provider, root, text string, offset, limit int) (SearchPage, error) {
+	page, err := p.Search(ctx, search.Query{Text: text, Root: root, Offset: offset, Limit: limit})
 	if err != nil {
-		health := s.search.Health(ctx)
+		health := p.Health(ctx)
 		switch {
 		case errors.Is(err, search.ErrBadQuery):
 			return SearchPage{Health: health}, err
@@ -699,7 +705,7 @@ func (s *Service) Search(ctx context.Context, src catalog.Source, text string, o
 	}
 	out := SearchPage{Total: page.Total, NextOffset: page.NextOffset, Dropped: page.Dropped, Health: search.Health{State: search.StateOK, CheckedAt: time.Now()}}
 	for _, r := range page.Items {
-		rel, ok := relativeTo(src.RootPath, r.Path)
+		rel, ok := relativeTo(root, r.Path)
 		if !ok {
 			out.Dropped++
 			continue

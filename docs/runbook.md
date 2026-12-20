@@ -589,7 +589,9 @@ Since 1.4.0 a server can back up the computers of people ([ADR 0021](./adr/0021-
 
 The program keeps its data in `%ProgramData%\TimeVault\Client` (only the system and the administrators may open it): `client.json` (the settings, with the sign-in sealed for the person's Windows account) and `client.log`.
 
-**Backing up and restoring.** The computer asks its host every 15 seconds; a backup that its schedule asks for, **Back up now** in the window, or **Back up now** on the host's Backups page (which the owner sees for the computer) starts within that time. Restores are started on the pages of the host: the owner opens the computer's folder in the Time Machine (or **Browse and restore on the server** in the window) and restores; the computer writes the files below its restore folder. Another server of the group shows the computer's history only. Verification and the current files of a computer are not on the pages yet (1.5.0).
+**Backing up and restoring.** The computer asks its host every 15 seconds; a backup that its schedule asks for, **Back up now** in the window, or **Back up now** on the host's Backups page (which the owner sees for the computer) starts within that time. Restores are started on the pages of the host: the owner opens the computer's folder in the Time Machine (or **Browse and restore on the server** in the window) and restores; the computer writes the files below its restore folder. Since 1.5.0 the computer keeps a connection to its host open, so a job asked for on the pages starts within a second, and the Explorer shows the computer's current files, read from its disk while it is connected (when it is not, the Explorer says so and the Time Machine has its history). Another server of the group shows them too, through the host, when both have their cluster key. Verification of a computer is not on the pages yet.
+
+**Search.** The window has **Make my folders searchable on the server (an index of the disk)**, off by default. Switched on, the computer keeps the NTFS index of its monitored folders (as a server does, see [Search index](#search-index)): the Explorer can search them and shows the sizes of their subfolders. It reads the disk directly: switch it on only when the people responsible for security software agreed.
 
 **Snapshots.** The window has **Read files that are open in programs (Volume Shadow Copy)**, off by default. Switch it on only when the people responsible for security software agreed. Without it, files that a program keeps locked are skipped and named in the job.
 
@@ -1273,7 +1275,9 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 
 程序把数据保存在 `%ProgramData%\TimeVault\Client`（只有系统和管理员可以打开）：`client.json`（设置，登录凭据按本人的 Windows 账号加密）和 `client.log`。
 
-**备份和恢复。** 电脑每 15 秒询问一次它的主机；计划要求的备份、窗口中的**立即备份**，或主机"备份"页面上的**立即备份**（所有者能看到该电脑的这个页面），都会在这段时间内开始。恢复在主机的页面上启动：所有者在时光机中打开电脑的文件夹（或在窗口中点**在服务器上浏览和恢复**）并恢复；电脑把文件写入它的恢复文件夹之下。组内的其他服务器只显示电脑的历史。页面上还不能校验电脑，也不能查看电脑上的当前文件（1.5.0）。
+**备份和恢复。** 电脑每 15 秒询问一次它的主机；计划要求的备份、窗口中的**立即备份**，或主机"备份"页面上的**立即备份**（所有者能看到该电脑的这个页面），都会在这段时间内开始。恢复在主机的页面上启动：所有者在时光机中打开电脑的文件夹（或在窗口中点**在服务器上浏览和恢复**）并恢复；电脑把文件写入它的恢复文件夹之下。自 1.5.0 起，电脑与主机保持连接，所以在页面上请求的任务会在一秒内开始，资源浏览器会显示电脑上的当前文件，在电脑连接期间从它的磁盘读取（未连接时，资源浏览器会说明这一点，它的历史在时光机中）。两台服务器都有自己的集群密钥时，组内的其他服务器也能通过主机显示这些文件。页面上还不能校验电脑。
+
+**搜索。** 窗口中有**让服务器可以搜索我的文件夹（磁盘索引）**，默认关闭。打开后，电脑会为它的监控文件夹保存 NTFS 索引（和服务器一样，见[搜索索引](#搜索索引)）：资源浏览器可以搜索这些文件夹，并显示其子文件夹的大小。它会直接读取磁盘：只有在负责安全软件的人员同意后才打开。
 
 **快照。** 窗口中有**读取正在被程序打开的文件（卷影复制）**，默认关闭。只有在负责安全软件的人员同意后才打开。不打开时，被程序锁定的文件会被跳过，并在任务中列出。
 

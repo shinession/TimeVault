@@ -112,6 +112,9 @@ func (h *Host) StartRestore(ctx context.Context, pc cluster.PC, actor string, re
 	}
 	job, _, err := jobs.Enqueue(ctx, pool, jobs.NewJob{Kind: jobs.KindRestore, SourceID: &sourceID, PointID: &pointID, RequestedBy: actor,
 		Params: restoreParams{Request: plan.Request, Actor: actor, Digest: plan.Digest, Totals: plan.Totals}})
+	if err == nil {
+		h.Wake(pc.Name) // a computer that listens starts it at once
+	}
 	return job, err
 }
 

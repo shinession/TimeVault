@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"timevault/internal/access"
@@ -24,6 +25,7 @@ import (
 	"timevault/internal/config"
 	"timevault/internal/db"
 	"timevault/internal/db/dbtest"
+	"timevault/internal/host"
 	"timevault/internal/repository"
 	"timevault/internal/search"
 	"timevault/internal/server"
@@ -46,16 +48,31 @@ type livePair struct {
 	urls        map[string]string
 	stops       map[string]context.CancelFunc
 	dbURL       string
+	// hostOn names the server that keeps people's computers (newLivePairHost), hosts its host.
+	hostOn string
+	hosts  map[string]*host.Host
 }
 
 func newLivePair(t *testing.T) *livePair {
+	t.Helper()
+	return newLivePairWith(t, "")
+}
+
+// newLivePairHost is a pair in which beta keeps people's computers (TIMEVAULT_CLIENT_ROOT), with userID allowed.
+func newLivePairHost(t *testing.T) *livePair {
+	t.Helper()
+	return newLivePairWith(t, "beta")
+}
+
+func newLivePairWith(t *testing.T, hostOn string) *livePair {
 	t.Helper()
 	dbURL := os.Getenv(dbtest.EnvURL)
 	if dbURL == "" {
 		t.Skipf("%s is not set; skipping PostgreSQL integration test", dbtest.EnvURL)
 	}
 	ctx := context.Background()
-	lp := &livePair{t: t, dbURL: dbURL, keys: map[string]ed25519.PrivateKey{}, urls: map[string]string{}, stops: map[string]context.CancelFunc{}}
+	lp := &livePair{t: t, dbURL: dbURL, keys: map[string]ed25519.PrivateKey{}, urls: map[string]string{}, stops: map[string]context.CancelFunc{},
+		hostOn: hostOn, hosts: map[string]*host.Host{}}
 	b := make([]byte, 5)
 	_, _ = rand.Read(b)
 	lp.regSchema = "tvtest_reg_" + hex.EncodeToString(b)
@@ -67,12 +84,22 @@ func newLivePair(t *testing.T) *livePair {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if pcs, err := lp.reg.PCs(context.Background(), ""); err == nil {
+			for _, pc := range pcs {
+				_, _ = lp.admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+pgx.Identifier{pc.Schema}.Sanitize()+` CASCADE`)
+			}
+		}
 		_, _ = lp.admin.Exec(context.Background(), `DROP SCHEMA `+lp.regSchema+` CASCADE`)
 		lp.admin.Close()
 	})
 	lp.reg = cluster.NewRegistry(lp.admin, lp.regSchema)
 	if err := lp.reg.Detect(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if hostOn != "" {
+		if _, err := lp.reg.AllowAccount(ctx, userID, "Alice Wong", 0, "test"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	lp.beta, lp.betaGroup = lp.server("beta")
 	lp.alpha, lp.alphaGroup = lp.server("alpha")
@@ -115,6 +142,14 @@ func (lp *livePair) server(name string) (*harness, *cluster.Group) {
 		if err != nil || members == nil {
 			t.Fatalf("Open %s = %v, %v", name, members, err)
 		}
+		if name == lp.hostOn {
+			keeper, err := host.New(host.Options{Registry: members.Registry(), Name: members.Name(), URL: lp.dbURL, Root: filepath.Join(t.TempDir(), "clients")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(keeper.Close)
+			lp.hosts[name] = keeper
+		}
 		runCtx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { members.Run(runCtx); close(done) }()
@@ -122,7 +157,7 @@ func (lp *livePair) server(name string) (*harness, *cluster.Group) {
 		t.Cleanup(members.Close)
 		t.Cleanup(func() { cancel(); <-done })
 	}
-	h := newHarnessOpts(t, tune, func(o *server.Options) { o.Group = members })
+	h := newHarnessOpts(t, tune, func(o *server.Options) { o.Group, o.Host = members, lp.hosts[name] })
 	return h, members
 }
 

@@ -94,6 +94,11 @@ func peerPerson(sess auth.Session) (string, error) {
 // callPeer calls an operation of the server of a reach for the visitor and gives the answer of the owner as the errors of
 // this server's pages.
 func (s *Server) callPeer(ctx context.Context, sess auth.Session, rc reach, op string, timeout time.Duration, in, out any) error {
+	return s.callPeerAt(ctx, sess, rc.name, op, timeout, in, out)
+}
+
+// callPeerAt calls the server of the group that is named target (callPeer).
+func (s *Server) callPeerAt(ctx context.Context, sess auth.Session, target, op string, timeout time.Duration, in, out any) error {
 	if s.opts.Group == nil {
 		return service.ErrNotFound
 	}
@@ -101,7 +106,7 @@ func (s *Server) callPeer(ctx context.Context, sess auth.Session, rc reach, op s
 	if err != nil {
 		return err
 	}
-	return peerError(s.opts.Group.Call(ctx, rc.name, op, person, timeout, in, out))
+	return peerError(s.opts.Group.Call(ctx, target, op, person, timeout, in, out))
 }
 
 // peerError turns an answer of the owner into the error the pages of this server know, so that a folder of another server
@@ -132,17 +137,20 @@ func peerError(err error) error {
 	return fmt.Errorf("%w: %v", cluster.ErrPeerUnreachable, err)
 }
 
-// errClientLive: the current files of a person's computer are not shown before version 1.5.0, which asks the computer
-// for them (docs/client-plan.md, 3.8); only its history is. Nothing is ever read from the disk of this server for it.
-var errClientLive = errors.New("the current files of a computer are not shown yet; its history is")
-
 // liveAt lists a folder of the server of a reach as it is on the disk now.
 func (s *Server) liveAt(ctx context.Context, sess auth.Session, rc reach, src catalog.Source, rel string, o listing.Options) (service.LiveListing, error) {
 	if rc.local() {
 		return s.svc.ListLive(ctx, src, rel, o)
 	}
 	if rc.client() != nil {
-		return service.LiveListing{}, errClientLive
+		if s.hostsClient(rc) {
+			return s.clientLive(ctx, rc, src, rel, o)
+		}
+		// Through its host, which asks the computer.
+		var out service.LiveListing
+		err := s.callPeerAt(ctx, sess, rc.client().Host, cluster.OpClientLive, clientLiveWait+5*time.Second,
+			peerClientLiveRequest{Client: rc.name, SourceID: src.ID, Path: rel, Options: o}, &out)
+		return out, err
 	}
 	var out service.LiveListing
 	err := s.callPeer(ctx, sess, rc, cluster.OpLive, peerLiveTimeout, peerLiveRequest{SourceID: src.ID, Path: rel, Options: o}, &out)
@@ -155,7 +163,13 @@ func (s *Server) searchAt(ctx context.Context, sess auth.Session, rc reach, src 
 		return s.svc.Search(ctx, src, q, offset, limit)
 	}
 	if rc.client() != nil {
-		return service.SearchPage{}, errClientLive
+		if s.hostsClient(rc) {
+			return s.clientSearch(ctx, rc, src, q, offset, limit)
+		}
+		var out service.SearchPage
+		err := s.callPeerAt(ctx, sess, rc.client().Host, cluster.OpClientSearch, clientSearchWait+5*time.Second,
+			peerClientSearchRequest{Client: rc.name, SourceID: src.ID, Query: q, Offset: offset, Limit: limit}, &out)
+		return out, err
 	}
 	var out service.SearchPage
 	err := s.callPeer(ctx, sess, rc, cluster.OpSearch, peerSearchTimeout, peerSearchRequest{SourceID: src.ID, Query: q, Offset: offset, Limit: limit}, &out)
@@ -200,7 +214,9 @@ func (s *Server) checkContent(ctx context.Context, sess auth.Session, rc reach, 
 // refusal looks the same to the caller.
 func (s *Server) handlePeer(w http.ResponseWriter, r *http.Request) {
 	op := r.PathValue("op")
-	if s.opts.Group == nil || !s.opts.Group.CanCall() || (op != cluster.OpLive && op != cluster.OpSearch && op != cluster.OpPresent) {
+	known := op == cluster.OpLive || op == cluster.OpSearch || op == cluster.OpPresent ||
+		(s.opts.Host != nil && (op == cluster.OpClientLive || op == cluster.OpClientSearch))
+	if s.opts.Group == nil || !s.opts.Group.CanCall() || !known {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error_key": "errors.not_found"})
 		return
 	}
@@ -238,6 +254,10 @@ func (s *Server) handlePeer(w http.ResponseWriter, r *http.Request) {
 		s.peerSearch(w, r, sess, body)
 	case cluster.OpPresent:
 		s.peerPresent(w, r, sess, body)
+	case cluster.OpClientLive:
+		s.peerClientLive(w, r, sess, body)
+	case cluster.OpClientSearch:
+		s.peerClientSearch(w, r, sess, body)
 	}
 }
 

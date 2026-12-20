@@ -107,6 +107,10 @@ type Host struct {
 	// restoreKey signs the confirmations of the restores that the pages plan (restore.go).
 	restoreKey []byte
 
+	// lines are the channels to the computers that listen, by the name of the client (listen.go).
+	linesMu sync.Mutex
+	lines   map[string]*line
+
 	// bg is the work in the background (maintain.go); bgCtx ends when the host closes.
 	bg       sync.WaitGroup
 	bgCtx    context.Context

@@ -40,6 +40,11 @@ const (
 	OpLive    = "live"
 	OpSearch  = "search"
 	OpPresent = "present"
+	// OpClientLive and OpClientSearch ask a host for the live view and the search of a person's computer that it keeps
+	// (1.5.0). They are operations of their own, not a field of live and search: a server that does not know them refuses
+	// them, instead of answering with a folder of its own that has the same number.
+	OpClientLive   = "client-live"
+	OpClientSearch = "client-search"
 )
 
 // The headers of a signed call.

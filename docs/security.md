@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document lists the security controls that exist in TimeVault (version 1.4.0) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
+This document lists the security controls that exist in TimeVault (version 1.5.0) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
 
 ## Controls that exist
 
@@ -61,6 +61,7 @@ Since 1.4.0 a server can keep the backups of people's computers ([ADR 0021](./ad
 - **What a sign-in may do.** Every call is checked against the client of the token: the folders, jobs, catalog and content of that one computer. The catalog calls and the content calls are accepted only for the job that the computer runs, and a restore job may only read. The host checks every path, the limit of space of the account and the free space of its disk; bodies are bounded.
 - **Whose files.** The folders of a computer are its owner's: on the pages and in the API the owner has Full and sees the real folders; the grants of a folder apply; administrators and the local administrator see nothing of them, and a computer of which a visitor may see no folder is "not found". Administrators see the computers on the Computers page without folders or paths. A restore is written only below the restore folder that the computer reported, by the computer itself.
 - **Administrator rights.** The client needs them (for the snapshots and to start with Windows by a scheduled task with the highest rights). It reads every file of the folders the person chose and sends them to the host. Snapshots are off unless the person switches them on, because security software ended development programs that made them (client-plan.md, section 6).
+- **The channel from the host (1.5.0).** The computer keeps a call open that the host answers with requests of the pages: a folder as it is on the disk (names, sizes and times, read through `os.Root` below the monitored folders that the host lists) and a search with the computer's own index; never the content of a file. Only the computer a request was made of can answer it. The host decides first whether the visitor may browse the folder, and another server asks the host with a signed call that the host judges again. The host is trusted for which folders are monitored, as it already is for which folders are backed up. The index is off unless the person switches it on (it reads the disk directly).
 - **Updates.** The host offers its own program; a computer of another version downloads it, checks its size and SHA-256 against what the same host says, and starts it with administrator rights. That is only as safe as the connection to the host, so **the client takes another program only from a host reached with https**; from a host reached with http it shows that the versions differ, and the IT department installs the new program.
 - **Gaps.** The program is **not signed**, so Windows and security software cannot tell it from another program of the same name, and the people responsible for security software have not agreed to it yet (it has to be agreed before the client is given to others). Over http (the pages of TimeVault have no TLS) the passwords, the sign-in of the computer, file names and the content of the backups cross the network unencrypted. The host trusts what the computer reports about its files; a computer whose owner is malicious can fill its account's space with anything.
 
@@ -103,7 +104,7 @@ Since 1.4.0 a server can keep the backups of people's computers ([ADR 0021](./ad
 
 ## 概述
 
-本文档列出 TimeVault（1.4.0 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
+本文档列出 TimeVault（1.5.0 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
 
 ## 已有的控制
 
@@ -162,6 +163,7 @@ Since 1.4.0 a server can keep the backups of people's computers ([ADR 0021](./ad
 - **登录凭据能做什么。** 每次调用都会对照令牌所属的客户端进行检查：只能访问这一台电脑的文件夹、任务、目录库和内容。目录库调用和内容调用只对电脑正在运行的任务接受，恢复任务只能读取。主机检查每个路径、账号的空间上限和自身磁盘的可用空间；请求体有大小限制。
 - **谁的文件。** 电脑的文件夹属于它的所有者：在页面和 API 中，所有者拥有"完全控制"并能看到真实文件夹；文件夹的授权照常有效；管理员和本地管理员看不到其中任何内容，访问者看不到任何文件夹的电脑都是"未找到"。管理员在个人电脑页面上看到电脑，但看不到文件夹或路径。恢复只由电脑自己写入它报告的恢复文件夹之下。
 - **管理员权限。** 客户端需要管理员权限（用于快照，以及通过最高权限的计划任务随 Windows 启动）。它会读取本人所选文件夹中的每个文件并发送到主机。快照默认关闭，除非本人打开，因为安全软件曾结束创建快照的开发程序（client-plan.md 第 6 节）。
+- **来自主机的通道（1.5.0）。** 电脑保持一个调用处于打开状态，主机用页面的请求回答它：磁盘上的文件夹现状（名称、大小和时间，通过 `os.Root` 在主机列出的监控文件夹之下读取），以及用电脑自己的索引搜索；绝不包括文件内容。只有被请求的那台电脑才能作答。主机先判断访问者能否浏览该文件夹，其他服务器则用带签名的调用询问主机，由主机再次判断。主机被信任决定哪些文件夹受监控，正如它本来就决定备份哪些文件夹一样。索引默认关闭，除非本人打开（它会直接读取磁盘）。
 - **更新。** 主机提供它自己的程序；版本不同的电脑会下载它，按同一台主机给出的值检查大小和 SHA-256，然后以管理员权限启动它。这只和到主机的连接一样安全，所以**客户端只从通过 https 访问的主机接受其他程序**；对通过 http 访问的主机，它会显示版本不同，由 IT 部门安装新程序。
 - **缺口。** 程序**没有签名**，所以 Windows 和安全软件无法把它与同名的其他程序区分开；负责安全软件的人员也还没有同意使用它（把客户端交给其他人之前必须征得同意）。通过 http（TimeVault 的页面没有 TLS）时，密码、电脑的登录凭据、文件名和备份内容都以明文在网络上传输。主机信任电脑报告的文件信息；所有者怀有恶意的电脑可以用任何内容占满其账号的空间。
 

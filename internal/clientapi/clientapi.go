@@ -21,6 +21,10 @@ const (
 	Version = 1
 	// SyncEvery is how often a client asks its host with Sync, unless the host says otherwise.
 	SyncEvery = 15
+	// ListenHold is how long the host holds a listen that has nothing for the computer before it answers it empty
+	// (seconds); MaxAnswerBody bounds the body of an answer (a folder of very many items).
+	ListenHold    = 25
+	MaxAnswerBody = 32 << 20
 )
 
 // The operations: the part of the path below Path.
@@ -44,6 +48,10 @@ const (
 	// Range. A computer whose version is not the one of its host replaces itself with it (docs/client-plan.md, 3.7).
 	OpProgram         = "program"
 	OpProgramDownload = "program/download"
+	// OpListen is held by the host until it has something for the computer (1.5.0, docs/client-plan.md 3.8): requests of
+	// the pages (ListenAnswer.Requests) or a job to start at once (Wake); OpAnswer sends the outcome of a request back.
+	OpListen = "listen"
+	OpAnswer = "answer"
 
 	// The catalog of the client, for the backup engine on the computer while it runs a job (CatalogRequest). Every call
 	// names the job; the host answers only for the folder of that job, under the source lock it holds for it.
@@ -330,6 +338,86 @@ type SyncAnswer struct {
 	Program bool   `json:"program,omitempty"`
 }
 
+// The requests that a host makes of a computer through listen (Request.Op).
+const (
+	// RequestLive asks for one folder of a monitored folder as it is on the disk now (LiveRequest → LiveDir).
+	RequestLive = "live"
+	// RequestSearch asks the search of the computer for the current files of a monitored folder (SearchRequest →
+	// SearchAnswer).
+	RequestSearch = "search"
+)
+
+// ListenAnswer is what the host has for the computer: requests to answer (OpAnswer), and Wake when a job waits that is to
+// start now (the computer syncs at once). Empty after ListenHold seconds without anything.
+type ListenAnswer struct {
+	Requests []Request `json:"requests"`
+	Wake     bool      `json:"wake,omitempty"`
+}
+
+// Request is one request of the host; exactly the field of its Op is set.
+type Request struct {
+	ID     string         `json:"id"`
+	Op     string         `json:"op"`
+	Live   *LiveRequest   `json:"live,omitempty"`
+	Search *SearchRequest `json:"search,omitempty"`
+}
+
+// LiveRequest names a folder: the monitored folder by its number, and the path below it ("" for its root).
+type LiveRequest struct {
+	SourceID int64  `json:"source_id"`
+	Path     string `json:"path"`
+}
+
+// LiveDir is a folder as it is on the disk of the computer: its items, and how many it left out because a backup could
+// not store their names. The host marks them against the newest recovery point.
+type LiveDir struct {
+	Path    string     `json:"path"`
+	Entries []LiveItem `json:"entries"`
+	Hidden  int        `json:"hidden,omitempty"`
+}
+
+// LiveItem is one item of a LiveDir. Size is known for a file, and for a folder when the search of the computer knows it.
+type LiveItem struct {
+	Name      string    `json:"name"`
+	IsDir     bool      `json:"is_dir,omitempty"`
+	Special   bool      `json:"special,omitempty"`
+	Size      int64     `json:"size,omitempty"`
+	SizeKnown bool      `json:"size_known,omitempty"`
+	ModTime   time.Time `json:"mtime"`
+}
+
+// SearchRequest searches the current files of a monitored folder.
+type SearchRequest struct {
+	SourceID int64  `json:"source_id"`
+	Text     string `json:"text"`
+	Offset   int    `json:"offset"`
+	Limit    int    `json:"limit"`
+}
+
+// SearchAnswer is one page of the search of the computer, with paths relative to the monitored folder.
+type SearchAnswer struct {
+	Hits       []SearchHit `json:"hits"`
+	Total      int         `json:"total"`
+	NextOffset int         `json:"next_offset"`
+	Dropped    int         `json:"dropped,omitempty"`
+}
+
+// SearchHit is one result of a SearchAnswer.
+type SearchHit struct {
+	Name    string    `json:"name"`
+	Rel     string    `json:"rel"`
+	IsDir   bool      `json:"is_dir,omitempty"`
+	Size    int64     `json:"size"`
+	ModTime time.Time `json:"mtime"`
+}
+
+// AnswerRequest is the outcome of a request: Result (the answer of its Op, as JSON) or Error.
+type AnswerRequest struct {
+	ID     string          `json:"id"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *Error          `json:"error,omitempty"`
+}
+
 // ProgramAnswer is the program that the host offers to its computers: its version, the SHA-256 of the file and its size.
 type ProgramAnswer struct {
 	Version string `json:"version"`
@@ -489,6 +577,11 @@ const (
 	ErrMissing = "missing"
 	// ErrSSOOff: single sign-on is not set up on the host; sign in with the password.
 	ErrSSOOff = "sso_off"
+	// The keys of an AnswerRequest that failed: the monitored folder cannot be read now (ErrSourceUnavailable), the
+	// computer has no search or it does not answer (ErrSearchUnavailable), the search text is not one (ErrBadQuery).
+	ErrSourceUnavailable = "source_unavailable"
+	ErrSearchUnavailable = "search_unavailable"
+	ErrBadQuery          = "bad_query"
 	// ErrInternal: the host failed; its log has the details.
 	ErrInternal = "internal"
 )

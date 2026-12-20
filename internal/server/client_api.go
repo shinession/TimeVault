@@ -78,6 +78,10 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientJobFinish(w, r)
 	case clientapi.OpJobItems:
 		s.clientJobItems(w, r)
+	case clientapi.OpListen:
+		s.clientListen(w, r)
+	case clientapi.OpAnswer:
+		s.clientAnswer(w, r)
 	case clientapi.OpProgram:
 		s.clientProgram(w, r)
 	case clientapi.OpProgramDownload:

@@ -4,6 +4,27 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.5.0
+
+The live view, the search and an immediate "Back up now" of people's computers (client-plan.md, 3.8).
+
+### Added
+
+- **The current files of a computer** on the Explorer and in `GET /api/v1/files`, read from the computer's disk while it is connected, marked against its newest recovery point, with what was deleted since. The host asks the computer over a call that the computer keeps open (`listen`, `answer`); a computer that is not connected answers `503` `client_offline`.
+- **The search of a computer** with its own NTFS index, which the person switches on in the window (**Make my folders searchable on the server**); with it the folders also show the sizes of their subfolders.
+- **Back up now at once:** a backup or a restore queued on the pages wakes the computer up, and it starts within a second instead of within 15 seconds.
+- **Another server of the group** shows the current files and the search of a computer through its host, with the new server-to-server operations `client-live` and `client-search`.
+
+### Changed
+
+- The version number is 1.5.0.
+
+### Upgrading
+
+1. Update the hosts and the other servers (their order does not matter; a server that does not know the new operations answers `404`, and the pages say that the computer cannot be asked), then the computers: from a host reached with https they update themselves.
+2. For the live view through another server, both servers need their cluster key (`TIMEVAULT_CLUSTER_KEY`), as for the live view of another server's folders.
+3. The search of a computer stays off until its owner switches it on; agree with the people responsible for security software first.
+
 ## 1.4.0
 
 People's computers can be backed up to a server of the group, with the client that is the server's own program ([ADR 0021](./adr/0021-clients-on-peoples-computers.md)), and large files of the computers are stored in pieces ([ADR 0022](./adr/0022-large-files-are-stored-in-pieces.md)). Live view, search and an immediate "Back up now" of a computer follow in 1.5.0.
@@ -604,6 +625,27 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.5.0
+
+个人电脑的实时浏览、搜索和立即生效的"立即备份"（client-plan.md 第 3.8 节）。
+
+### 新增
+
+- **电脑上的当前文件**显示在资源浏览器和 `GET /api/v1/files` 中，在电脑连接期间从它的磁盘读取，与它最新的恢复点对照标记，并列出此后被删除的内容。主机通过电脑保持打开的调用（`listen`、`answer`）询问电脑；未连接的电脑回答 `503` `client_offline`。
+- **电脑的搜索**使用它自己的 NTFS 索引，由本人在窗口中打开（**让服务器可以搜索我的文件夹**）；打开后，文件夹还会显示其子文件夹的大小。
+- **立即备份：** 在页面上排队的备份或恢复会唤醒电脑，它会在一秒内开始，而不是在 15 秒之内。
+- **组内的其他服务器**通过电脑的主机显示电脑上的当前文件和搜索，使用新的服务器间操作 `client-live` 和 `client-search`。
+
+### 变更
+
+- 版本号为 1.5.0。
+
+### 升级
+
+1. 先更新主机和其他服务器（顺序无关；不认识新操作的服务器回答 `404`，页面会说明无法询问该电脑），再更新电脑：通过 https 访问主机的电脑会自动更新。
+2. 要通过其他服务器实时浏览，两台服务器都需要自己的集群密钥（`TIMEVAULT_CLUSTER_KEY`），和实时浏览其他服务器的文件夹一样。
+3. 电脑的搜索保持关闭，直到所有者打开它；请先与负责安全软件的人员达成一致。
 
 ## 1.4.0
 
