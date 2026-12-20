@@ -19,6 +19,7 @@ import (
 	"timevault/internal/catalog"
 	"timevault/internal/cluster"
 	"timevault/internal/jobs"
+	"timevault/internal/restore"
 )
 
 // The jobs of the clients (docs/client-plan.md, 3.4 and 3.5). A job of a client is a row of the jobs table in the schema of
@@ -62,9 +63,9 @@ var (
 	ErrJobNotRunning = errors.New("host: the job does not run for this computer any more; stop it")
 )
 
-// clientKinds are the kinds of job that a computer runs itself. A restore and, with the content in its own shared folder, a
-// verification come with the catalog and the content of the clients.
-var clientKinds = []string{jobs.KindBackup}
+// clientKinds are the kinds of job that a computer runs itself: backups and restores. A verification of a client's own
+// shared folder is still to come.
+var clientKinds = []string{jobs.KindBackup, jobs.KindRestore}
 
 // backupParams are the parameters of a backup job, as the service writes them, so that the pages read both the same way.
 type backupParams struct {
@@ -94,6 +95,8 @@ type running struct {
 	committed int64
 	// ops counts the reads of the catalog that run without mu (catalog.go); end waits for them.
 	ops sync.WaitGroup
+	// cancel says that somebody stopped the job on the pages; the next report tells the computer.
+	cancel bool
 }
 
 // gateOf is the gate of the sweep of the repository of a client.
@@ -120,6 +123,12 @@ func (h *Host) StartBackup(ctx context.Context, token string, sourceID int64, re
 	if err != nil {
 		return jobs.Job{}, false, err
 	}
+	return h.StartBackupAs(ctx, pc, pc.Owner, sourceID, rehash, scheduled)
+}
+
+// StartBackupAs queues a backup of a folder of a client for actor: the computer itself (its owner), or a person on the
+// pages of this server who may back the folder up. The computer runs it when it next asks (within SyncEvery).
+func (h *Host) StartBackupAs(ctx context.Context, pc cluster.PC, actor string, sourceID int64, rehash, scheduled bool) (jobs.Job, bool, error) {
 	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		return jobs.Job{}, false, err
@@ -134,13 +143,13 @@ func (h *Host) StartBackup(ctx context.Context, token string, sourceID int64, re
 		return jobs.Job{}, false, ErrSourceOff
 	}
 	job, created, err := jobs.Enqueue(ctx, pool, jobs.NewJob{Kind: jobs.KindBackup, SourceID: &src.ID,
-		Params: backupParams{SourceID: src.ID, Rehash: rehash, Scheduled: scheduled}, RequestedBy: pc.Owner})
+		Params: backupParams{SourceID: src.ID, Rehash: rehash, Scheduled: scheduled}, RequestedBy: actor})
 	if err != nil {
 		return jobs.Job{}, false, err
 	}
 	if created {
 		id := src.ID
-		_ = audit.New(pool, h.log).Record(ctx, audit.Event{Actor: pc.Owner, Action: audit.ActionBackupRequest, TargetType: "source",
+		_ = audit.New(pool, h.log).Record(ctx, audit.Event{Actor: actor, Action: audit.ActionBackupRequest, TargetType: "source",
 			TargetID: fmt.Sprint(id), SourceID: &id, Detail: map[string]any{"job": job.ID, "rehash": rehash, "scheduled": scheduled, "client": pc.Name}})
 	}
 	return job, created, nil
@@ -193,7 +202,7 @@ func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, 
 		return jobs.Job{}, catalog.Source{}, ErrNoSuchJob
 	case err != nil:
 		return jobs.Job{}, catalog.Source{}, err
-	case job.State != jobs.StateQueued || job.Kind != jobs.KindBackup || job.SourceID == nil:
+	case job.State != jobs.StateQueued || (job.Kind != jobs.KindBackup && job.Kind != jobs.KindRestore) || job.SourceID == nil:
 		return jobs.Job{}, catalog.Source{}, ErrNotQueued
 	}
 	cat := catalog.NewStore(pool)
@@ -216,8 +225,10 @@ func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, 
 	if err != nil {
 		return jobs.Job{}, catalog.Source{}, err
 	}
+	// A backup stores content, so the repository must not be swept meanwhile; a restore reads only content that versions
+	// refer to, which a sweep never takes.
 	var gate *backup.Gate
-	if pc.Storage == cluster.StorageServer {
+	if pc.Storage == cluster.StorageServer && job.Kind == jobs.KindBackup {
 		gate = h.gateOf(pc)
 		if !gate.TryEnter() {
 			lock.Unlock()
@@ -278,17 +289,30 @@ type Report struct {
 	Events   []Event
 }
 
+// checkProgress checks that the progress of a job is the progress that its kind reports.
+func checkProgress(kind string, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var err error
+	if kind == jobs.KindRestore {
+		var p restore.Progress
+		err = dec.Decode(&p)
+	} else {
+		var p backup.Progress
+		err = dec.Decode(&p)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: the progress is not the progress of a %s: %v", ErrInvalid, kind, err)
+	}
+	return nil
+}
+
 func (rep Report) check() error {
 	if err := checkField("phase", rep.Phase, false, maxPhase); err != nil {
 		return err
-	}
-	if len(rep.Progress) > 0 {
-		var p backup.Progress
-		dec := json.NewDecoder(bytes.NewReader(rep.Progress))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&p); err != nil {
-			return fmt.Errorf("%w: the progress is not the progress of a backup: %v", ErrInvalid, err)
-		}
 	}
 	if len(rep.Events) > maxEvents {
 		return fmt.Errorf("%w: at most %d lines of the log in one report", ErrInvalid, maxEvents)
@@ -306,23 +330,27 @@ func (rep Report) check() error {
 	return nil
 }
 
-// Report records what the computer says about the job it runs, and that it is still there.
-func (h *Host) Report(ctx context.Context, token string, jobID int64, rep Report) error {
+// Report records what the computer says about the job it runs, and that it is still there. cancel says that somebody stopped
+// the job on the pages: the computer stops it and finishes it as canceled.
+func (h *Host) Report(ctx context.Context, token string, jobID int64, rep Report) (cancel bool, err error) {
 	if err := rep.check(); err != nil {
-		return err
+		return false, err
 	}
 	r, err := h.runningJob(ctx, token, jobID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer r.mu.Unlock()
+	if err := checkProgress(r.job.Kind, rep.Progress); err != nil {
+		return false, err
+	}
 	var progress any
 	if len(rep.Progress) > 0 {
 		progress = []byte(rep.Progress)
 	}
 	if _, err := r.pool.Exec(ctx, `UPDATE jobs SET phase = CASE WHEN $2 = '' THEN phase ELSE $2 END, progress = coalesce($3::jsonb, progress)
 		WHERE id = $1 AND state = 'running'`, jobID, rep.Phase, progress); err != nil {
-		return fmt.Errorf("host: record the report of job %d: %w", jobID, err)
+		return false, fmt.Errorf("host: record the report of job %d: %w", jobID, err)
 	}
 	if len(rep.Events) > 0 {
 		rows := make([][]any, len(rep.Events))
@@ -330,11 +358,43 @@ func (h *Host) Report(ctx context.Context, token string, jobID int64, rep Report
 			rows[i] = []any{jobID, e.Level, e.Message}
 		}
 		if _, err := r.pool.CopyFrom(ctx, pgx.Identifier{"job_events"}, []string{"job_id", "level", "message"}, pgx.CopyFromRows(rows)); err != nil {
-			return fmt.Errorf("host: record the log of job %d: %w", jobID, err)
+			return false, fmt.Errorf("host: record the log of job %d: %w", jobID, err)
 		}
 	}
 	r.last = h.now()
-	return nil
+	return r.cancel, nil
+}
+
+// CancelJob stops a job of a client for actor, a person on the pages who may: a queued job is canceled at once, a running
+// one when the computer next reports (Report). It says whether there was something to stop.
+func (h *Host) CancelJob(ctx context.Context, pc cluster.PC, actor string, jobID int64) (bool, error) {
+	pool, err := h.ready(ctx, pc)
+	if err != nil {
+		return false, err
+	}
+	tag, err := pool.Exec(ctx, `UPDATE jobs SET state = 'canceled', error = 'canceled', finished_at = now() WHERE id = $1 AND state = 'queued'`, jobID)
+	if err != nil {
+		return false, err
+	}
+	stopped := tag.RowsAffected() > 0
+	if !stopped {
+		h.jobsMu.Lock()
+		r := h.active[pc.Name]
+		h.jobsMu.Unlock()
+		if r != nil {
+			r.mu.Lock()
+			if !r.done && r.job.ID == jobID {
+				r.cancel, stopped = true, true
+			}
+			r.mu.Unlock()
+		}
+	}
+	if stopped {
+		job, _ := jobs.Get(ctx, pool, jobID)
+		_ = audit.New(pool, h.log).Record(ctx, audit.Event{Actor: actor, Action: audit.ActionJobCancel, TargetType: "job",
+			TargetID: fmt.Sprint(jobID), SourceID: job.SourceID, Detail: map[string]any{"client": pc.Name}})
+	}
+	return stopped, nil
 }
 
 // How a job of a client ended (Outcome.State).
@@ -349,11 +409,13 @@ const (
 	OutcomeCanceled = "canceled"
 )
 
-// Outcome is how the computer says a job ended.
+// Outcome is how the computer says a job ended. PointID is the point that a backup committed; Restore is what a restore
+// did.
 type Outcome struct {
 	State   string
 	Error   string
 	PointID int64
+	Restore *restore.Result
 }
 
 // Finish ends the job that the computer ran: its result is recorded, an unfinished recovery point of the folder is removed,
@@ -376,6 +438,12 @@ func (h *Host) Finish(ctx context.Context, token string, jobID int64, out Outcom
 		return err
 	}
 	defer r.mu.Unlock()
+	if r.job.Kind == jobs.KindRestore {
+		if out.State == OutcomeUnchanged {
+			return fmt.Errorf("%w: a restore does not end unchanged", ErrInvalid)
+		}
+		return h.endRestore(ctx, r, out.State, out.Error, out.Restore)
+	}
 	var point *catalog.Point
 	if out.State == OutcomeSucceeded {
 		if r.committed == 0 || out.PointID != r.committed {
@@ -393,6 +461,9 @@ func (h *Host) Finish(ctx context.Context, token string, jobID int64, out Outcom
 // end ends a running job, with r.mu held. It is used when the computer finishes the job, when the job was not reported for
 // too long, and when the host stops.
 func (h *Host) end(ctx context.Context, r *running, state, reason string, point *catalog.Point) error {
+	if r.job.Kind == jobs.KindRestore {
+		return h.endRestore(ctx, r, state, reason, nil)
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
 	defer cancel()
 	// No read of the catalog starts any more, and the ones that run are waited for before the lock is given back.
@@ -580,4 +651,48 @@ func (h *Host) endAll(ctx context.Context, reason string) {
 		}
 		r.mu.Unlock()
 	}
+}
+
+// endRestore ends a restore that a computer ran, with r.mu held: its result and what it did are recorded, and the lock is
+// given back.
+func (h *Host) endRestore(ctx context.Context, r *running, state, reason string, res *restore.Result) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
+	r.done = true
+	r.ops.Wait()
+	defer func() {
+		r.lock.Unlock()
+		h.jobsMu.Lock()
+		if h.active[r.pc.Name] == r {
+			delete(h.active, r.pc.Name)
+		}
+		h.jobsMu.Unlock()
+	}()
+	if res == nil {
+		res = &restore.Result{}
+	}
+	var errText any
+	if state != OutcomeSucceeded {
+		errText = reason
+		if state == OutcomeCanceled && reason == "" {
+			errText = "canceled"
+		}
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE jobs SET state = $2, error = $3, finished_at = now() WHERE id = $1 AND state = 'running'`,
+		r.job.ID, state, errText); err != nil {
+		return fmt.Errorf("host: record the end of job %d of the client %s: %w", r.job.ID, r.pc.Name, err)
+	}
+	req, _ := RestoreRequest(r.job)
+	actor := r.job.RequestedBy
+	result := audit.ResultOK
+	detail := map[string]any{"job": r.job.ID, "dest": req.DestName, "created": res.Created, "overwritten": res.Overwritten, "renamed": res.Renamed,
+		"skipped": res.Skipped, "failed": res.Failed, "bytes": res.Bytes, "client": r.pc.Name}
+	if state != OutcomeSucceeded {
+		result, detail["error"] = audit.ResultFailed, fmt.Sprint(errText)
+	}
+	sourceID := r.src.ID
+	_ = audit.New(r.pool, h.log).Record(ctx, audit.Event{Actor: actor, Action: audit.ActionRestoreFinish, TargetType: "point",
+		TargetID: fmt.Sprint(req.PointID), SourceID: &sourceID, Result: result, Detail: detail, Duration: max(h.now().Sub(r.started), time.Nanosecond)})
+	h.log.Info("a client finished a restore", "client", r.pc.Name, "job", r.job.ID, "state", state)
+	return nil
 }

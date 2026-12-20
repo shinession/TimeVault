@@ -35,5 +35,9 @@ func (s *Server) scopeTabs(ctx context.Context, rc reach) []scopeTab {
 		}
 		tabs = append(tabs, scopeTab{Name: e.Name, Active: e.Name == rc.name, State: e.State, Link: e.Readable()})
 	}
+	// The computer of a person has a tab only on its own pages: the tabs are for everybody, the computers are not.
+	if rc.client() != nil {
+		tabs = append(tabs, scopeTab{Name: rc.name, Active: true, State: rc.entry.State, Link: true})
+	}
 	return tabs
 }

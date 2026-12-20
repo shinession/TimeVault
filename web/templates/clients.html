@@ -1,0 +1,73 @@
+{{define "content"}}
+{{template "flash" .}}
+{{with .Data}}
+<h1 class="tv-page-title">{{template "icon" "user"}} {{$.T "clients.title"}}</h1>
+<p class="tv-muted">{{$.T "clients.intro"}}</p>
+<section class="tv-card">
+  <div class="tv-card-head"><h2>{{$.T "clients.computers"}}</h2></div>
+  {{if .Clients}}
+  <div class="tv-table-wrap">
+    <table class="tv-table">
+      <thead><tr>
+        <th>{{$.T "clients.computer"}}</th><th>{{$.T "clients.owner"}}</th><th>{{$.T "clients.host"}}</th><th>{{$.T "servers.state"}}</th>
+        <th>{{$.T "servers.version"}}</th><th class="num">{{$.T "clients.used"}}</th><th>{{$.T "servers.seen"}}</th>
+      </tr></thead>
+      <tbody>
+        {{range .Clients}}
+        <tr>
+          <td><strong>{{.Client.Computer}}</strong> <span class="tv-muted tv-small">{{.Client.Name}}</span></td>
+          <td>{{.Client.OwnerName}} <span class="tv-muted tv-small">{{.Client.Owner}}</span></td>
+          <td>{{.Client.Host}}</td>
+          <td><span class="tv-chip tv-chip-server-{{.State}}">{{$.T (printf "servers.state.%s" .State)}}</span></td>
+          <td>{{if .Client.Version}}{{.Client.Version}}{{else}}-{{end}}</td>
+          <td class="num">{{bytes .Client.UsedBytes}}</td>
+          <td>{{$.TimeP .Client.LastSeen}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<p class="tv-muted">{{$.T "clients.none"}}</p>{{end}}
+  <p class="tv-muted tv-small">{{$.T "clients.private"}}</p>
+</section>
+<section class="tv-card">
+  <div class="tv-card-head"><h2>{{$.T "clients.accounts"}}</h2></div>
+  <p class="tv-muted">{{$.T "clients.accounts_intro"}}</p>
+  {{if .Accounts}}
+  <div class="tv-table-wrap">
+    <table class="tv-table">
+      <thead><tr>
+        <th>{{$.T "clients.owner"}}</th><th class="num">{{$.T "clients.computers_count"}}</th><th class="num">{{$.T "clients.used"}}</th>
+        <th class="num">{{$.T "clients.quota"}}</th><th>{{$.T "clients.allowed_by"}}</th><th></th>
+      </tr></thead>
+      <tbody>
+        {{range .Accounts}}
+        <tr>
+          <td>{{.OwnerName}} <span class="tv-muted tv-small">{{.Owner}}</span></td>
+          <td class="num">{{.Clients}}</td>
+          <td class="num">{{bytes .UsedBytes}}</td>
+          <td class="num">{{bytes .QuotaBytes}}</td>
+          <td>{{.AllowedBy}} <span class="tv-muted tv-small">{{$.Time .AllowedAt}}</span></td>
+          <td class="tv-actions">
+            <form method="post" action="{{url "/clients/accounts/remove"}}" class="tv-inline-form">
+              {{template "csrf" $}}
+              <input type="hidden" name="employee_id" value="{{.Owner}}">
+              <button class="tv-btn tv-btn-small" type="submit" title="{{$.T "clients.remove_hint"}}">{{$.T "clients.remove"}}</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<p class="tv-muted">{{$.T "clients.no_accounts"}}</p>{{end}}
+  <form method="post" action="{{url "/clients/accounts"}}" class="tv-form tv-form-grid">
+    {{template "csrf" $}}
+    <label class="tv-field"><span>{{$.T "clients.employee_id"}}</span><input name="employee_id" required maxlength="64"></label>
+    <label class="tv-field"><span>{{$.T "clients.quota_gib"}}</span><input name="quota_gib" type="number" min="1" max="1048576" placeholder="{{.DefaultGiB}}"></label>
+    <button class="tv-btn tv-btn-primary" type="submit">{{$.T "clients.allow"}}</button>
+  </form>
+  <p class="tv-muted tv-small">{{$.T "clients.allow_hint"}}</p>
+</section>
+{{end}}
+{{end}}

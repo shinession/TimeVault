@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"timevault/internal/catalog"
+	"timevault/internal/restore"
 )
 
 const (
@@ -28,6 +29,8 @@ const (
 	OpSignIn       = "signin"
 	OpSync         = "sync"
 	OpRevoke       = "revoke"
+	OpSSOStart     = "sso/start"
+	OpSSOPoll      = "sso/poll"
 	OpSetup        = "setup"
 	OpSources      = "sources"
 	OpSourceAdd    = "sources/add"
@@ -36,6 +39,7 @@ const (
 	OpJobClaim     = "jobs/claim"
 	OpJobReport    = "jobs/report"
 	OpJobFinish    = "jobs/finish"
+	OpJobItems     = "jobs/items"
 
 	// The catalog of the client, for the backup engine on the computer while it runs a job (CatalogRequest). Every call
 	// names the job; the host answers only for the folder of that job, under the source lock it holds for it.
@@ -50,6 +54,8 @@ const (
 	OpCatalogCommit   = "catalog/commit"   // commits the recovery point (Stats, Manifest)
 	OpCatalogFail     = "catalog/fail"     // marks the recovery point failed or aborted (State, Reason)
 	OpCatalogDiscard  = "catalog/discard"  // removes the recovery point, which found nothing to record
+	OpCatalogResolve  = "catalog/resolve"  // the entry at Rel at Seq, for a restore: catalog.Entry, or not_found
+	OpCatalogSources  = "catalog/sources"  // the folders of the computer, for a restore: []catalog.SourceSummary
 
 	// The content of a client whose content is on its host, for the backup engine on the computer while it runs a job, and
 	// for a restore. Hashes are SHA-256 in lower-case hex. object, piece and list take the bytes themselves as
@@ -268,6 +274,32 @@ type SignInAnswer struct {
 	TookOver bool `json:"took_over,omitempty"`
 }
 
+// SSOStartAnswer starts a single sign-on of a computer (sso/start): the program opens URL in the browser of the person, who
+// is signed in to Windows, and asks with sso/poll, at most once a second, until the status is not pending.
+type SSOStartAnswer struct {
+	Token     string `json:"token"`
+	URL       string `json:"url"`
+	ExpiresIn int    `json:"expires_in"`
+}
+
+// SSOPollRequest asks how a single sign-on went, with what signin takes but the account and its password.
+type SSOPollRequest struct {
+	Token    string `json:"token"`
+	Computer string `json:"computer"`
+	Machine  string `json:"machine"`
+	Version  string `json:"version"`
+	TakeOver string `json:"take_over,omitempty"`
+}
+
+// SSOPollAnswer says how a single sign-on went: pending (ask again), ok (SignIn is the sign-in of the computer), or a final
+// failure: expired, mismatch (the browser was opened from another address), no_user (Windows did not say who it was),
+// denied (no active account) or unavailable (try again later). A refusal of the sign-in itself (not_allowed, machine_taken,
+// ...) is an Error, as for signin.
+type SSOPollAnswer struct {
+	Status string        `json:"status"`
+	SignIn *SignInAnswer `json:"sign_in,omitempty"`
+}
+
 // SyncRequest tells the host that the client is there.
 type SyncRequest struct {
 	Version  string `json:"version"`
@@ -290,7 +322,8 @@ type SyncAnswer struct {
 
 // The kinds of job that a computer runs (Job.Kind).
 const (
-	KindBackup = "backup"
+	KindBackup  = "backup"
+	KindRestore = "restore"
 )
 
 // Job is a job of the client.
@@ -304,6 +337,14 @@ type Job struct {
 	Scheduled   bool      `json:"scheduled,omitempty"`
 	RequestedBy string    `json:"requested_by"`
 	CreatedAt   time.Time `json:"created_at"`
+	// Restore is what a restore restores: the computer runs it with restore.Manager.Execute, below its restore folder.
+	Restore *restore.Request `json:"restore,omitempty"`
+}
+
+// JobItemsRequest records the outcome of items of a restore that the computer runs (jobs/items), at most 1,000 at a time.
+type JobItemsRequest struct {
+	ID    int64                `json:"id"`
+	Items []restore.StoredItem `json:"items"`
 }
 
 // JobStartRequest queues a backup of a folder (jobs/start). A folder that has one queued or running gets that one back.
@@ -347,6 +388,12 @@ type JobReportRequest struct {
 	Events   []JobEvent      `json:"events,omitempty"`
 }
 
+// JobReportAnswer is the answer to a report: Cancel says that somebody stopped the job on the pages, so the computer stops
+// it and finishes it as canceled.
+type JobReportAnswer struct {
+	Cancel bool `json:"cancel,omitempty"`
+}
+
 // How a job ends (JobFinishRequest.State).
 const (
 	// JobSucceeded: the backup committed its recovery point, PointID.
@@ -366,6 +413,8 @@ type JobFinishRequest struct {
 	State   string `json:"state"`
 	Error   string `json:"error,omitempty"`
 	PointID int64  `json:"point_id,omitempty"`
+	// Restore is what a restore did.
+	Restore *restore.Result `json:"restore,omitempty"`
 }
 
 // Error is the answer to a call that failed: Key says why, for the program; Message says it for a person.
@@ -421,6 +470,8 @@ const (
 	ErrNotOnHost = "not_on_host"
 	// ErrMissing: content that the call relies on is not on the host (a piece of a list, or what is to be downloaded).
 	ErrMissing = "missing"
+	// ErrSSOOff: single sign-on is not set up on the host; sign in with the password.
+	ErrSSOOff = "sso_off"
 	// ErrInternal: the host failed; its log has the details.
 	ErrInternal = "internal"
 )

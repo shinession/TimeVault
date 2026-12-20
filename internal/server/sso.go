@@ -174,23 +174,36 @@ func (s *Server) handleSSOPoll(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "csrf", "cross-site request refused")
 		return
 	}
-	reply := func(status string, kv ...any) {
-		out := map[string]any{"status": status}
-		for i := 0; i+1 < len(kv); i += 2 {
-			out[kv[i].(string)] = kv[i+1]
-		}
-		writeJSON(w, http.StatusOK, out)
+	id, res, next, status := s.ssoResolve(r, r.PostFormValue("token"), "sso")
+	if status != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"status": status})
+		return
 	}
+	sess, err := s.auth.StartSession(w, id)
+	if err != nil {
+		s.log.Error("start the session of a single sign-on", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal", "the session could not be started")
+		return
+	}
+	s.svc.Audit(r.Context(), audit.Event{Actor: sess.User, Action: audit.ActionLogin, RemoteAddr: s.clientIP(r),
+		Detail: map[string]any{"role": string(sess.Role), "method": "sso", "windows_user": truncate(res.WindowsUser, 64)}})
+	noteUser(r.Context(), sess.User)
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "next": s.u(next)})
+}
 
-	token := r.PostFormValue("token")
+// ssoResolve runs the checks of a look at a single sign-in: the flow of the token, the addresses, the result of the
+// sign-on service and the account in the user directory. When the sign-in succeeded it returns the account, the result and
+// where the browser was to go, and the token is used up; otherwise it returns the status to answer: pending (look again),
+// expired, mismatch, no_user, denied or unavailable. method is what the audit trail says the sign-in was ("sso" for the
+// pages, "client_sso" for a computer).
+func (s *Server) ssoResolve(r *http.Request, token, method string) (auth.Identity, auth.SSOResult, string, string) {
 	now, ip := s.now(), s.clientIP(r)
 	flow, ok := s.sso.lookup(token, now)
 	if !ok {
-		reply("expired")
-		return
+		return auth.Identity{}, auth.SSOResult{}, "", "expired"
 	}
 	failed := func(actor, reason string, extra map[string]any) {
-		detail := map[string]any{"method": "sso", "reason": reason}
+		detail := map[string]any{"method": method, "reason": reason}
 		for k, v := range extra {
 			detail[k] = v
 		}
@@ -199,7 +212,7 @@ func (s *Server) handleSSOPoll(w http.ResponseWriter, r *http.Request) {
 	// refuseAddress ends a sign-in whose addresses do not match. The audit record and the log say which addresses were
 	// compared and how this request reached the server, which is what tells a proxy that hides the browser from a
 	// proxy that TimeVault does not believe.
-	refuseAddress := func(actor, reason, message string, extra map[string]any) {
+	refuseAddress := func(actor, reason, message string, extra map[string]any) string {
 		for k, v := range s.addressDetail(r) {
 			extra[k] = v
 		}
@@ -214,17 +227,15 @@ func (s *Server) handleSSOPoll(w http.ResponseWriter, r *http.Request) {
 			attrs = append(attrs, k, extra[k])
 		}
 		s.log.Warn(message, append(attrs, "hint", addressHint)...)
-		reply("mismatch")
+		return "mismatch"
 	}
 	if s.opts.SSORequireSameIP && ip != flow.ip && !sameAddress(ip, flow.ip) {
 		s.sso.drop(token)
-		refuseAddress("sso", "browser_address_changed", "single sign-on refused: the address of the browser changed during the sign-in",
-			map[string]any{"started_from": flow.ip})
-		return
+		return auth.Identity{}, auth.SSOResult{}, "", refuseAddress("sso", "browser_address_changed",
+			"single sign-on refused: the address of the browser changed during the sign-in", map[string]any{"started_from": flow.ip})
 	}
 	if !s.sso.allowPoll(token, now) {
-		reply("pending")
-		return
+		return auth.Identity{}, auth.SSOResult{}, "", "pending"
 	}
 
 	signOn := s.auth.SSO()
@@ -232,17 +243,14 @@ func (s *Server) handleSSOPoll(w http.ResponseWriter, r *http.Request) {
 		res, err := signOn.SSOResult(r.Context(), token)
 		switch {
 		case errors.Is(err, auth.ErrSSOPending):
-			reply("pending")
-			return
+			return auth.Identity{}, auth.SSOResult{}, "", "pending"
 		case errors.Is(err, auth.ErrUnavailable):
 			s.log.Warn("single sign-on failed: the result of the sign-on service cannot be asked for", "error", err)
-			reply("unavailable")
-			return
+			return auth.Identity{}, auth.SSOResult{}, "", "unavailable"
 		case err != nil:
 			s.sso.drop(token)
 			failed("sso", "result_unreadable", nil)
-			reply("denied")
-			return
+			return auth.Identity{}, auth.SSOResult{}, "", "denied"
 		}
 		s.sso.keep(token, res)
 		flow.result = &res
@@ -251,40 +259,28 @@ func (s *Server) handleSSOPoll(w http.ResponseWriter, r *http.Request) {
 	if res.Status != "ok" || res.ECode == "" {
 		s.sso.drop(token)
 		failed(ssoActor(res.WindowsUser), "no_windows_user", map[string]any{"status": res.Status})
-		reply("no_user")
-		return
+		return auth.Identity{}, auth.SSOResult{}, "", "no_user"
 	}
 	if s.opts.SSORequireSameIP && !sameAddress(res.IP, flow.ip) {
 		s.sso.drop(token)
-		refuseAddress(ssoActor(res.WindowsUser), "address_mismatch", "single sign-on refused: the sign-on service saw another address for the browser than TimeVault did",
+		return auth.Identity{}, auth.SSOResult{}, "", refuseAddress(ssoActor(res.WindowsUser), "address_mismatch",
+			"single sign-on refused: the sign-on service saw another address for the browser than TimeVault did",
 			map[string]any{"sso_address": truncate(res.IP, 64), "started_from": flow.ip})
-		return
 	}
 	id, err := signOn.Identify(r.Context(), res.ECode)
 	switch {
 	case errors.Is(err, auth.ErrUnavailable):
 		// The result is kept with the sign-in, so the next look tries again.
 		s.log.Warn("single sign-on failed: the user directory cannot be reached", "error", err)
-		reply("unavailable")
-		return
+		return auth.Identity{}, auth.SSOResult{}, "", "unavailable"
 	case err != nil:
 		s.sso.drop(token)
 		failed(ssoActor(res.WindowsUser), "no_active_account", map[string]any{"employee_id": truncate(res.ECode, 64)})
-		reply("denied")
-		return
+		return auth.Identity{}, auth.SSOResult{}, "", "denied"
 	}
 	// From here the result is used up, whatever happens next.
 	s.sso.drop(token)
-	sess, err := s.auth.StartSession(w, id)
-	if err != nil {
-		s.log.Error("start the session of a single sign-on", "error", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal", "the session could not be started")
-		return
-	}
-	s.svc.Audit(r.Context(), audit.Event{Actor: sess.User, Action: audit.ActionLogin, RemoteAddr: ip,
-		Detail: map[string]any{"role": string(sess.Role), "method": "sso", "windows_user": truncate(res.WindowsUser, 64)}})
-	noteUser(r.Context(), sess.User)
-	reply("ok", "next", s.u(flow.next))
+	return id, res, flow.next, ""
 }
 
 // ssoActor names who a failed single sign-on is recorded for: the Windows account when the sign-on service knew it.

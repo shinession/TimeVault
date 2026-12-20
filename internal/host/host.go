@@ -104,6 +104,9 @@ type Host struct {
 	repos   map[string]*repository.Store
 	minFree uint64
 
+	// restoreKey signs the confirmations of the restores that the pages plan (restore.go).
+	restoreKey []byte
+
 	// bg is the work in the background (maintain.go); bgCtx ends when the host closes.
 	bg       sync.WaitGroup
 	bgCtx    context.Context
@@ -145,7 +148,7 @@ func New(o Options) (*Host, error) {
 	}
 	h := &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, now: now, pools: map[string]*pgxpool.Pool{},
 		recovered: map[string]bool{}, active: map[string]*running{}, gates: map[string]*backup.Gate{},
-		repos: map[string]*repository.Store{}, minFree: minFree}
+		repos: map[string]*repository.Store{}, minFree: minFree, restoreKey: newRestoreKey()}
 	h.bgCtx, h.bgCancel = context.WithCancel(context.Background())
 	return h, nil
 }

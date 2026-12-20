@@ -44,9 +44,10 @@ func (s *Server) apiRoutes() {
 	m.HandleFunc("PATCH /api/v1/site-settings", s.needSite(s.apiSiteUpdate))
 	m.HandleFunc("POST /api/v1/site-settings/restart", s.needSite(s.apiSiteRestart))
 	m.HandleFunc("GET /api/v1/audit", s.need(auth.PermAudit, s.apiAudit))
-	m.HandleFunc("POST /api/v1/backups", s.need(auth.PermAccount, s.thisServerOnly(s.apiStartBackup)))
-	m.HandleFunc("POST /api/v1/restores/preview", s.need(auth.PermAccount, s.thisServerOnly(s.apiRestorePreview)))
-	m.HandleFunc("POST /api/v1/restores", s.need(auth.PermAccount, s.thisServerOnly(s.apiRestoreStart)))
+	// On the host of the clients these also work on the folders of the computers it keeps (actions.go).
+	m.HandleFunc("POST /api/v1/backups", s.need(auth.PermAccount, s.thisServerOrClient(s.apiStartBackup)))
+	m.HandleFunc("POST /api/v1/restores/preview", s.need(auth.PermAccount, s.thisServerOrClient(s.apiRestorePreview)))
+	m.HandleFunc("POST /api/v1/restores", s.need(auth.PermAccount, s.thisServerOrClient(s.apiRestoreStart)))
 	m.HandleFunc("POST /api/v1/sources", s.need(auth.PermManage, s.thisServerOnly(s.apiAddSource)))
 	m.HandleFunc("PATCH /api/v1/sources/{id}", s.need(auth.PermAccount, s.thisServerOnly(s.apiUpdateSource)))
 }
@@ -359,7 +360,7 @@ func (s *Server) apiHealth(w http.ResponseWriter, r *http.Request, sess auth.Ses
 }
 
 func (s *Server) apiSources(w http.ResponseWriter, r *http.Request, sess auth.Session) {
-	rc, err := s.reachOfRequest(r)
+	rc, err := s.reachVisible(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -537,7 +538,7 @@ func (s *Server) sourceFromQuery(w http.ResponseWriter, r *http.Request, sess au
 // readSourceFromQuery is sourceFromQuery for the endpoints that only read: the folder may be one of another server of the
 // group, named by the "server" parameter. The reach says where it is.
 func (s *Server) readSourceFromQuery(w http.ResponseWriter, r *http.Request, sess auth.Session) (reach, catalog.Source, bool) {
-	rc, err := s.reachOfRequest(r)
+	rc, err := s.reachVisible(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return reach{}, catalog.Source{}, false
@@ -770,11 +771,17 @@ func (s *Server) apiStartBackup(w http.ResponseWriter, r *http.Request, sess aut
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	src, ok := s.source(w, r, sess, body.SourceID, access.Backup)
-	if !ok {
+	act, err := s.actionsFor(r, sess)
+	if err != nil {
+		s.handleErr(w, r, err)
 		return
 	}
-	job, created, err := s.svc.StartBackup(r.Context(), s.actor(r, sess), src.ID, body.Rehash)
+	src, err := act.source(r.Context(), sess, body.SourceID, access.Backup)
+	if err != nil {
+		s.folderRefused(w, r, sess, body.SourceID, access.Backup, err)
+		return
+	}
+	job, created, err := act.startBackup(r.Context(), s.actor(r, sess), src.ID, body.Rehash)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -793,7 +800,7 @@ func (s *Server) apiJob(w http.ResponseWriter, r *http.Request, sess auth.Sessio
 		s.handleErr(w, r, service.ErrNotFound)
 		return
 	}
-	rc, err := s.reachOfRequest(r)
+	rc, err := s.reachVisible(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -860,11 +867,17 @@ func (s *Server) apiRestorePreview(w http.ResponseWriter, r *http.Request, sess 
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	// Whoever may browse a folder may restore from it.
-	if _, ok := s.source(w, r, sess, body.SourceID, access.Browse); !ok {
+	act, err := s.actionsFor(r, sess)
+	if err != nil {
+		s.handleErr(w, r, err)
 		return
 	}
-	plan, token, err := s.svc.PreviewRestore(r.Context(), s.actor(r, sess), body.request())
+	// Whoever may browse a folder may restore from it.
+	if _, err := act.source(r.Context(), sess, body.SourceID, access.Browse); err != nil {
+		s.folderRefused(w, r, sess, body.SourceID, access.Browse, err)
+		return
+	}
+	plan, token, err := act.previewRestore(r.Context(), s.actor(r, sess), body.request())
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -884,7 +897,7 @@ func (s *Server) apiRestorePreview(w http.ResponseWriter, r *http.Request, sess 
 		}
 		return out
 	}
-	view := s.viewerFor(r.Context(), sess)
+	view := s.viewerAt(r.Context(), sess, act.rc)
 	dest, destReal := view.destination(plan.Request.DestName)
 	t := plan.Totals
 	out := map[string]any{
@@ -912,10 +925,16 @@ func (s *Server) apiRestoreStart(w http.ResponseWriter, r *http.Request, sess au
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if _, ok := s.source(w, r, sess, body.SourceID, access.Browse); !ok {
+	act, err := s.actionsFor(r, sess)
+	if err != nil {
+		s.handleErr(w, r, err)
 		return
 	}
-	job, err := s.svc.StartRestore(r.Context(), s.actor(r, sess), body.request(), body.ConfirmationToken, body.IdempotencyKey, body.ConfirmOverwrite)
+	if _, err := act.source(r.Context(), sess, body.SourceID, access.Browse); err != nil {
+		s.folderRefused(w, r, sess, body.SourceID, access.Browse, err)
+		return
+	}
+	job, err := act.startRestore(r.Context(), s.actor(r, sess), body.request(), body.ConfirmationToken, body.IdempotencyKey, body.ConfirmOverwrite)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -925,7 +944,7 @@ func (s *Server) apiRestoreStart(w http.ResponseWriter, r *http.Request, sess au
 }
 
 func (s *Server) apiAudit(w http.ResponseWriter, r *http.Request, sess auth.Session) {
-	rc, err := s.reachOfRequest(r)
+	rc, err := s.reachVisible(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return

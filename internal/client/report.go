@@ -10,6 +10,7 @@ import (
 
 	"timevault/internal/backup"
 	"timevault/internal/clientapi"
+	"timevault/internal/restore"
 )
 
 // Limits of the reports, as the host takes them (internal/host).
@@ -31,10 +32,12 @@ type JobReporter struct {
 
 	mu       sync.Mutex
 	phase    string
-	progress *backup.Progress
+	progress any // a backup.Progress or a restore.Progress
 	events   []clientapi.JobEvent
 	last     time.Time
 	err      error
+	// canceled: the host said that somebody stopped the job on the pages.
+	canceled bool
 }
 
 var _ backup.Reporter = (*JobReporter)(nil)
@@ -54,12 +57,21 @@ func (r *JobReporter) Phase(name string) {
 	r.maybeFlush()
 }
 
-func (r *JobReporter) Progress(p backup.Progress) {
+func (r *JobReporter) Progress(p backup.Progress) { r.setProgress(p) }
+
+func (r *JobReporter) setProgress(p any) {
 	r.mu.Lock()
-	r.progress = &p
+	r.progress = p
 	r.mu.Unlock()
 	r.maybeFlush()
 }
+
+// Restore is the reporter for a restore job: the same reports, with the progress of a restore.
+func (r *JobReporter) Restore() restore.Reporter { return restoreReporter{r} }
+
+type restoreReporter struct{ *JobReporter }
+
+func (r restoreReporter) Progress(p restore.Progress) { r.setProgress(p) }
 
 // Event keeps a line of the log; a control character is made a space and a long line is cut, as the host wants them.
 func (r *JobReporter) Event(level, message string) {
@@ -110,11 +122,21 @@ func (r *JobReporter) Flush(ctx context.Context) error {
 	}
 	r.phase, r.progress, r.events, r.last = "", nil, nil, time.Now()
 	r.mu.Unlock()
-	err := r.conn.Call(ctx, clientapi.OpJobReport, req, nil)
+	var a clientapi.JobReportAnswer
+	err := r.conn.Call(ctx, clientapi.OpJobReport, req, &a)
 	r.mu.Lock()
 	r.err = err
+	r.canceled = r.canceled || a.Cancel
 	r.mu.Unlock()
 	return err
+}
+
+// Canceled says that somebody stopped the job on the pages: the program stops the job (the context of the engine) and
+// finishes it as canceled.
+func (r *JobReporter) Canceled() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.canceled
 }
 
 // Err is the error of the last report, nil when it was taken.

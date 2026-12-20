@@ -87,10 +87,11 @@
   <input type="hidden" name="point_id" value="{{.Point.ID}}">
   <input type="hidden" name="dest_name" value="{{.DefaultDest}}">
   <input type="hidden" name="current_path" value="{{.Rel}}">
+  {{if .Server}}<input type="hidden" name="server" value="{{.Server}}">{{end}}
 {{else}}<div class="tv-restore-form">{{end}}
 
   <div class="tv-actionbar" {{$.Tour "history.actions"}}>
-    {{if .Server}}<span class="tv-muted tv-small">{{$.T "history.restore_other_server"}}</span>
+    {{if and .Server (not $.ScopeActs)}}<span class="tv-muted tv-small">{{$.T "history.restore_other_server"}}</span>
     {{else if not $.CanRestore}}
     <a class="tv-btn" data-no-boost href="{{url "/login" "next" $.RequestURI}}">{{template "icon" "user"}} {{$.T "history.sign_in_to_restore"}}</a>
     {{else if and .RestoreEnabled .Point.Restorable}}

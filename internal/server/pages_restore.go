@@ -27,6 +27,8 @@ type previewData struct {
 	// server's disk, for administrators.
 	Dest     string
 	DestReal string
+	// Server is the person's computer that the restore is for; empty for this server.
+	Server string
 }
 
 func parseRestoreForm(r *http.Request) restore.Request {
@@ -40,8 +42,8 @@ func parseRestoreForm(r *http.Request) restore.Request {
 	}
 }
 
-func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, sess auth.Session, req restore.Request, status int, flashKey string) {
-	plan, token, err := s.svc.PreviewRestore(r.Context(), s.actor(r, sess), req)
+func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, sess auth.Session, act actions, req restore.Request, status int, flashKey string) {
+	plan, token, err := act.previewRestore(r.Context(), s.actor(r, sess), req)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -50,14 +52,15 @@ func (s *Server) renderPreview(w http.ResponseWriter, r *http.Request, sess auth
 	if flashKey != "" {
 		p.Flash = &Flash{Kind: "error", Message: p.T(flashKey)}
 	}
-	view := s.viewerFor(r.Context(), sess)
+	view := s.viewerAt(r.Context(), sess, act.rc)
 	plan.Problems = view.problems(plan.Problems)
 	plan.Sample = view.problems(plan.Sample)
 	data := &previewData{
 		Plan: plan, Token: token, Idem: newID() + newID(), Paths: plan.Request.Paths,
 		Policy: string(plan.Request.Policy), Partial: plan.Request.AllowPartial,
 		CanStart: plan.Totals.Blocked == 0 || plan.Request.AllowPartial,
-		BackURL:  buildURL("/history", "source", plan.Request.SourceID, "point", plan.Request.PointID),
+		BackURL:  buildURL("/history", "source", plan.Request.SourceID, "server", act.rc.name, "point", plan.Request.PointID),
+		Server:   act.rc.name,
 	}
 	data.Dest, data.DestReal = view.destination(plan.Request.DestName)
 	p.Data = data
@@ -71,8 +74,14 @@ func (s *Server) handleRestorePreview(w http.ResponseWriter, r *http.Request, se
 		return
 	}
 	req := parseRestoreForm(r)
+	act, err := s.actionsFor(r, sess)
+	if err != nil {
+		s.handleErr(w, r, err)
+		return
+	}
 	// Whoever may browse a folder may restore from it (into the restore folder, never over the originals).
-	if _, ok := s.source(w, r, sess, req.SourceID, access.Browse); !ok {
+	if _, err := act.source(r.Context(), sess, req.SourceID, access.Browse); err != nil {
+		s.folderRefused(w, r, sess, req.SourceID, access.Browse, err)
 		return
 	}
 	if r.PostFormValue("scope") == "folder" {
@@ -82,7 +91,7 @@ func (s *Server) handleRestorePreview(w http.ResponseWriter, r *http.Request, se
 	if strings.TrimSpace(req.DestName) == "" {
 		req.DestName = defaultDest(time.Now())
 	}
-	s.renderPreview(w, r, sess, req, http.StatusOK, "")
+	s.renderPreview(w, r, sess, act, req, http.StatusOK, "")
 }
 
 func (s *Server) handleRestoreStart(w http.ResponseWriter, r *http.Request, sess auth.Session) {
@@ -91,17 +100,23 @@ func (s *Server) handleRestoreStart(w http.ResponseWriter, r *http.Request, sess
 		return
 	}
 	req := parseRestoreForm(r)
-	if _, ok := s.source(w, r, sess, req.SourceID, access.Browse); !ok {
+	act, err := s.actionsFor(r, sess)
+	if err != nil {
+		s.handleErr(w, r, err)
 		return
 	}
-	job, err := s.svc.StartRestore(r.Context(), s.actor(r, sess), req, r.PostFormValue("token"), r.PostFormValue("idem"), r.PostFormValue("confirm_overwrite") != "")
+	if _, err := act.source(r.Context(), sess, req.SourceID, access.Browse); err != nil {
+		s.folderRefused(w, r, sess, req.SourceID, access.Browse, err)
+		return
+	}
+	job, err := act.startRestore(r.Context(), s.actor(r, sess), req, r.PostFormValue("token"), r.PostFormValue("idem"), r.PostFormValue("confirm_overwrite") != "")
 	switch {
 	case err == nil:
 		s.setFlash(w, "ok", "flash.restore_queued")
-		http.Redirect(w, r, "/jobs/"+strconv.FormatInt(job.ID, 10), http.StatusSeeOther)
+		http.Redirect(w, r, buildURL("/jobs/"+strconv.FormatInt(job.ID, 10), "server", act.rc.name), http.StatusSeeOther)
 	case errors.Is(err, restore.ErrNotConfirmed), errors.Is(err, restore.ErrStalePreview), errors.Is(err, restore.ErrBlocked):
 		_, key := classify(err)
-		s.renderPreview(w, r, sess, req, http.StatusUnprocessableEntity, key)
+		s.renderPreview(w, r, sess, act, req, http.StatusUnprocessableEntity, key)
 	default:
 		s.handleErr(w, r, err)
 	}
@@ -125,7 +140,7 @@ var auditActions = []string{
 	audit.ActionLogin, audit.ActionLoginFailed, audit.ActionLogout, audit.ActionSourceCreate, audit.ActionSourceUpdate,
 	audit.ActionBackupRequest, audit.ActionBackupFinish, audit.ActionVerifyRequest, audit.ActionVerifyFinish,
 	audit.ActionRestorePreview, audit.ActionRestoreRequest, audit.ActionRestoreFinish, audit.ActionJobCancel, audit.ActionAccessDenied,
-	audit.ActionRetentionPrune, audit.ActionAppUpdate,
+	audit.ActionRetentionPrune, audit.ActionAppUpdate, audit.ActionClientAccount,
 }
 
 // siteAuditActions are the actions about the Site settings, which only the local administrator sees.
@@ -142,7 +157,7 @@ func auditActionsFor(sess auth.Session) []string {
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, sess auth.Session) {
 	ctx := r.Context()
-	rc, err := s.reachOfRequest(r)
+	rc, err := s.reachVisible(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -186,7 +201,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, sess auth.S
 		d.NextURL = buildURL("/audit", "action", action, "before", events[len(events)-1].ID, "server", rc.name)
 	}
 	p := s.newPage(r, sess, "audit.title", "audit")
-	p.Scope = rc.name
+	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
 	p.Data = d
 	s.render(w, r, "audit", http.StatusOK, p)
 }

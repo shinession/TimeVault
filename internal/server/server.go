@@ -227,11 +227,11 @@ func (s *Server) routes() {
 	// Everything that works on data needs an account; the folder-level check is made by the handler.
 	// What changes something is done on this server only in this version: s.local refuses a request that names another
 	// server, so that a folder of another server is never taken for the folder of this one that has the same number.
-	m.HandleFunc("POST /backups/run", s.need(auth.PermAccount, s.thisServerOnly(s.handleRunBackup)))
+	m.HandleFunc("POST /backups/run", s.need(auth.PermAccount, s.thisServerOrClient(s.handleRunBackup)))
 	m.HandleFunc("POST /backups/verify", s.need(auth.PermAccount, s.thisServerOnly(s.handleVerify)))
-	m.HandleFunc("POST /jobs/{id}/cancel", s.need(auth.PermAccount, s.thisServerOnly(s.handleCancelJob)))
-	m.HandleFunc("POST /restore/preview", s.need(auth.PermAccount, s.thisServerOnly(s.handleRestorePreview)))
-	m.HandleFunc("POST /restore/start", s.need(auth.PermAccount, s.thisServerOnly(s.handleRestoreStart)))
+	m.HandleFunc("POST /jobs/{id}/cancel", s.need(auth.PermAccount, s.thisServerOrClient(s.handleCancelJob)))
+	m.HandleFunc("POST /restore/preview", s.need(auth.PermAccount, s.thisServerOrClient(s.handleRestorePreview)))
+	m.HandleFunc("POST /restore/start", s.need(auth.PermAccount, s.thisServerOrClient(s.handleRestoreStart)))
 	m.HandleFunc("GET /audit", s.need(auth.PermAudit, s.handleAudit))
 	m.HandleFunc("GET /status", s.need(auth.PermAudit, s.handleStatus))
 	m.HandleFunc("GET /settings", s.need(auth.PermAudit, s.handleSettings))
@@ -245,6 +245,13 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /settings/sources/{id}", s.need(auth.PermAccount, s.thisServerOnly(s.handleUpdateSource)))
 
 	s.apiRoutes()
+	// The computers of people and the accounts that may back them up, for administrators (pages_clients.go).
+	m.HandleFunc("GET /clients", s.need(auth.PermManage, s.handleClients))
+	m.HandleFunc("POST /clients/accounts", s.need(auth.PermManage, s.handleClientAccountSave))
+	m.HandleFunc("POST /clients/accounts/remove", s.need(auth.PermManage, s.handleClientAccountRemove))
+	m.HandleFunc("GET /api/v1/clients", s.need(auth.PermManage, s.apiClients))
+	m.HandleFunc("POST /api/v1/client-accounts", s.need(auth.PermManage, s.apiClientAccountSave))
+	m.HandleFunc("DELETE /api/v1/client-accounts/{id}", s.need(auth.PermManage, s.apiClientAccountRemove))
 	// The server-to-server API: the other servers of the group call it, signed with their key; no session, no CSRF token.
 	m.HandleFunc("POST "+cluster.PeerPath+"{op}", s.handlePeer)
 	// The calls of the clients on people's computers: JSON with a sign-in of their own as a bearer token (client_api.go).
@@ -610,7 +617,8 @@ func classify(err error) (int, string) {
 		return http.StatusConflict, "errors.lockout_not_confirmed"
 	case errors.Is(err, pathutil.ErrUnsafePath):
 		return http.StatusBadRequest, "errors.bad_path"
-	case errors.Is(err, backup.ErrInvalidSource), errors.Is(err, access.ErrInvalid), errors.Is(err, restore.ErrInvalidRequest), errors.Is(err, search.ErrBadQuery):
+	case errors.Is(err, backup.ErrInvalidSource), errors.Is(err, access.ErrInvalid), errors.Is(err, restore.ErrInvalidRequest), errors.Is(err, search.ErrBadQuery),
+		errors.Is(err, errBadAccount):
 		return http.StatusBadRequest, ""
 	case errors.Is(err, catalog.ErrConflict):
 		return http.StatusConflict, ""

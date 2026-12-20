@@ -151,7 +151,7 @@ func TestTheComputerRunsABackupJobThatTheHostWatches(t *testing.T) {
 	}
 
 	progress, _ := json.Marshal(backup.Progress{Phase: backup.PhaseScanning, Files: 12, Dirs: 3})
-	if err := e.host.Report(ctx, tok, job.ID, host.Report{Phase: backup.PhaseScanning, Progress: progress,
+	if _, err := e.host.Report(ctx, tok, job.ID, host.Report{Phase: backup.PhaseScanning, Progress: progress,
 		Events: []host.Event{{Level: "info", Message: "started"}, {Level: "warn", Message: `C:\Users\ann\Documents\locked.pst is in use`}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +167,11 @@ func TestTheComputerRunsABackupJobThatTheHostWatches(t *testing.T) {
 		"a level that does not exist":            {Events: []host.Event{{Level: "debug", Message: "x"}}},
 		"a line break in a line of the log":      {Events: []host.Event{{Level: "info", Message: "a\nb"}}},
 	} {
-		if err := e.host.Report(ctx, tok, job.ID, rep); !errors.Is(err, host.ErrInvalid) {
+		if _, err := e.host.Report(ctx, tok, job.ID, rep); !errors.Is(err, host.ErrInvalid) {
 			t.Errorf("a report with %s = %v, want ErrInvalid", what, err)
 		}
 	}
-	if err := e.host.Report(ctx, tok, job.ID+1, host.Report{Phase: "x"}); !errors.Is(err, host.ErrJobNotRunning) {
+	if _, err := e.host.Report(ctx, tok, job.ID+1, host.Report{Phase: "x"}); !errors.Is(err, host.ErrJobNotRunning) {
 		t.Fatalf("a report of another job = %v, want ErrJobNotRunning", err)
 	}
 
@@ -303,7 +303,7 @@ func TestAJobThatIsNotReportedIsEnded(t *testing.T) {
 	point := c.building(t)
 
 	clk.add(host.ReportWithin - time.Second)
-	if err := k.Report(ctx, c.s.Token, job.ID, host.Report{Phase: "scanning"}); err != nil {
+	if _, err := k.Report(ctx, c.s.Token, job.ID, host.Report{Phase: "scanning"}); err != nil {
 		t.Fatal(err)
 	}
 	clk.add(host.ReportWithin - time.Second)
@@ -323,7 +323,7 @@ func TestAJobThatIsNotReportedIsEnded(t *testing.T) {
 	if !c.lockFree(t) {
 		t.Fatal("the source lock must be given back")
 	}
-	if err := k.Report(ctx, c.s.Token, job.ID, host.Report{Phase: "scanning"}); !errors.Is(err, host.ErrJobNotRunning) {
+	if _, err := k.Report(ctx, c.s.Token, job.ID, host.Report{Phase: "scanning"}); !errors.Is(err, host.ErrJobNotRunning) {
 		t.Fatalf("a report after the job was ended = %v, want ErrJobNotRunning", err)
 	}
 }

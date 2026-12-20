@@ -29,6 +29,15 @@ type reach struct {
 
 func (rc reach) local() bool { return rc.name == "" }
 
+// client is the client on a person's computer that the reach is, nil for a server.
+func (rc reach) client() *cluster.PC { return rc.entry.Client }
+
+// ownerOf says whether the visitor is the person whose computer a client is: a company account (not the local administrator,
+// who is not one) with the employee ID of its owner.
+func ownerOf(sess auth.Session, pc *cluster.PC) bool {
+	return pc != nil && sess.SignedIn() && !sess.AuthDisabled && sess.Ref != "" && sess.User == pc.Owner
+}
+
 // errOtherServer is returned for something that is only done on this server in this version, when the request is about
 // another server's folder.
 var errOtherServer = errors.New("this is not available for the folders of other servers in this version")
@@ -77,6 +86,23 @@ func (s *Server) reachOfRequest(r *http.Request) (reach, error) {
 	return s.reachOf(r.Context(), serverParam(r))
 }
 
+// reachVisible is reachOfRequest for a visitor: the computer of a person of which the visitor may see no folder is "not
+// found", like a folder that may not be browsed, so that the pages do not tell that it exists.
+func (s *Server) reachVisible(r *http.Request, sess auth.Session) (reach, error) {
+	rc, err := s.reachOfRequest(r)
+	if err != nil || rc.client() == nil {
+		return rc, err
+	}
+	visible, err := s.visibleSourcesAt(r.Context(), sess, rc)
+	if err != nil {
+		return reach{}, err
+	}
+	if len(visible) == 0 {
+		return reach{}, service.ErrNotFound
+	}
+	return rc, nil
+}
+
 // folderRef is the folder a request names: the server it is on ("" for this one) and its number there. The server comes
 // from the "server" parameter, or from the "source" parameter written as server:number, which is what the folder selector
 // of the pages sends.
@@ -109,6 +135,11 @@ func (s *Server) thisServerOnly(next sessionHandler) sessionHandler {
 func physicalAt(sess auth.Session, rc reach) bool {
 	if rc.local() {
 		return sess.Can(auth.PermManage)
+	}
+	// The folders of a person's computer: the person sees them as they are, an administrator does not (docs/client-plan.md,
+	// 3.3).
+	if pc := rc.client(); pc != nil {
+		return ownerOf(sess, pc)
 	}
 	return sess.Can(auth.PermManage) && !sess.Can(auth.PermSite)
 }

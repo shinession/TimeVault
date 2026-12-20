@@ -45,6 +45,9 @@ type Entry struct {
 	// Self is the server that is running this program.
 	Self  bool
 	State State
+	// Client is the client on a person's computer that the entry is, nil for a server. Its folders are private: the pages
+	// decide who may see them by its owner and the grants of each folder, never by being an administrator.
+	Client *PC
 }
 
 // Readable says whether the history of the server can be read from the database: it is this server, or it reported the read
@@ -284,7 +287,29 @@ func (g *Group) Servers(ctx context.Context) ([]Entry, error) {
 	return Entries(servers, g.schema), nil
 }
 
-// Reader returns the Reader of another server and how that server looks. The server is read from its schema in the database
+// Clients lists the clients on people's computers of the register, by name, with how each looks. It is empty while the
+// register does not have them (version 3).
+func (g *Group) Clients(ctx context.Context) ([]Entry, error) {
+	if !g.reg.ClientColumns() {
+		return nil, nil
+	}
+	pcs, err := g.reg.PCs(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Entry, len(pcs))
+	for i := range pcs {
+		pc := pcs[i]
+		state := pc.State()
+		if pc.Contract != PCContract {
+			state = StateIncompatible
+		}
+		out[i] = Entry{Server: pc.Server, State: state, Client: &pc}
+	}
+	return out, nil
+}
+
+// Reader returns the Reader of another server, or of a client, and how it looks. It is read from its schema in the database
 // whether it is online or not; one that has not reported or that speaks another read contract is not read
 // (*NotReadableError). The pool behind the reader is kept for the next call.
 func (g *Group) Reader(ctx context.Context, name string) (*service.Reader, Entry, error) {
@@ -292,7 +317,11 @@ func (g *Group) Reader(ctx context.Context, name string) (*service.Reader, Entry
 	if err != nil {
 		return nil, Entry{}, err
 	}
-	for _, e := range entries {
+	clients, err := g.Clients(ctx)
+	if err != nil {
+		return nil, Entry{}, err
+	}
+	for _, e := range append(entries, clients...) {
 		if e.Name != name {
 			continue
 		}

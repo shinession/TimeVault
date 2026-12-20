@@ -8,6 +8,7 @@ import (
 
 	"timevault/internal/chunk"
 	"timevault/internal/cluster"
+	"timevault/internal/jobs"
 	"timevault/internal/platform"
 	"timevault/internal/repository"
 )
@@ -50,13 +51,17 @@ func (h *Host) repoOf(pc cluster.PC) (*repository.Store, error) {
 	return r, nil
 }
 
-// contentJob is the running job of a call of the content and the repository of its client. The job's mutex is given back
-// at once: uploads run side by side (the engine reads several files at a time), and the end of the job waits for them
-// (done) before it gives the lock and the gate back.
-func (h *Host) contentJob(ctx context.Context, token string, jobID int64) (*running, *repository.Store, func(), error) {
+// contentJob is the running job of a call of the content and the repository of its client; store says that the call
+// stores content, which only a backup does. The job's mutex is given back at once: uploads run side by side (the engine
+// reads several files at a time), and the end of the job waits for them (done) before it gives the lock and the gate back.
+func (h *Host) contentJob(ctx context.Context, token string, jobID int64, store bool) (*running, *repository.Store, func(), error) {
 	r, err := h.catalogJob(ctx, token, jobID)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if store && r.job.Kind != jobs.KindBackup {
+		r.mu.Unlock()
+		return nil, nil, nil, fmt.Errorf("%w: only a backup stores content", ErrInvalid)
 	}
 	repo, err := h.repoOf(r.pc)
 	if err != nil {
@@ -103,7 +108,7 @@ type Piece struct {
 
 // Missing says which of the objects and pieces are not on this server, for a job that the computer runs.
 func (h *Host) Missing(ctx context.Context, token string, jobID int64, objects []repository.Hash, pieces []Piece) ([]repository.Hash, []repository.Hash, error) {
-	_, repo, done, err := h.contentJob(ctx, token, jobID)
+	_, repo, done, err := h.contentJob(ctx, token, jobID, true)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -157,7 +162,7 @@ func (h *Host) put(ctx context.Context, r *running, data []byte, has func() bool
 
 // PutObject stores a whole file smaller than repository.ChunkThreshold, which must have the hash h.
 func (h *Host) PutObject(ctx context.Context, token string, jobID int64, hash repository.Hash, body io.Reader) (bool, error) {
-	r, repo, done, err := h.contentJob(ctx, token, jobID)
+	r, repo, done, err := h.contentJob(ctx, token, jobID, true)
 	if err != nil {
 		return false, err
 	}
@@ -171,7 +176,7 @@ func (h *Host) PutObject(ctx context.Context, token string, jobID int64, hash re
 
 // PutPiece stores a piece of a larger file, which must have the hash h.
 func (h *Host) PutPiece(ctx context.Context, token string, jobID int64, hash repository.Hash, body io.Reader) (bool, error) {
-	r, repo, done, err := h.contentJob(ctx, token, jobID)
+	r, repo, done, err := h.contentJob(ctx, token, jobID, true)
 	if err != nil {
 		return false, err
 	}
@@ -186,7 +191,7 @@ func (h *Host) PutPiece(ctx context.Context, token string, jobID int64, hash rep
 // PutList stores the list of the pieces of a file with the hash h, in the encoding of the repository (repository.List);
 // every piece must be there (ErrMissing).
 func (h *Host) PutList(ctx context.Context, token string, jobID int64, hash repository.Hash, body io.Reader) (bool, error) {
-	r, repo, done, err := h.contentJob(ctx, token, jobID)
+	r, repo, done, err := h.contentJob(ctx, token, jobID, true)
 	if err != nil {
 		return false, err
 	}
@@ -212,7 +217,7 @@ func (h *Host) PutList(ctx context.Context, token string, jobID int64, hash repo
 // Stat says the size of each of the objects that are on this server, and that all their pieces are there
 // (repository.Store.Check); the others are left out.
 func (h *Host) Stat(ctx context.Context, token string, jobID int64, objects []repository.Hash) (map[repository.Hash]int64, error) {
-	_, repo, done, err := h.contentJob(ctx, token, jobID)
+	_, repo, done, err := h.contentJob(ctx, token, jobID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +233,7 @@ func (h *Host) Stat(ctx context.Context, token string, jobID int64, objects []re
 
 // Barrier makes what was stored for the job durable, before the catalog refers to it.
 func (h *Host) Barrier(ctx context.Context, token string, jobID int64) error {
-	_, repo, done, err := h.contentJob(ctx, token, jobID)
+	_, repo, done, err := h.contentJob(ctx, token, jobID, true)
 	if err != nil {
 		return err
 	}
@@ -238,7 +243,7 @@ func (h *Host) Barrier(ctx context.Context, token string, jobID int64) error {
 
 // ContentHealth says whether the repository of the client can take content, for a job that the computer runs.
 func (h *Host) ContentHealth(ctx context.Context, token string, jobID int64) (repository.Health, error) {
-	r, repo, done, err := h.contentJob(ctx, token, jobID)
+	r, repo, done, err := h.contentJob(ctx, token, jobID, true)
 	if err != nil {
 		return repository.Health{}, err
 	}

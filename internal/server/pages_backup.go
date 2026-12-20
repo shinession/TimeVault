@@ -132,7 +132,7 @@ func (s *Server) backupsData(r *http.Request, sess auth.Session, rc reach) (*bac
 	if err != nil {
 		return nil, err
 	}
-	d := &backupsData{RestoreEnabled: rc.local() && s.svc.RestoreEnabled(), Server: rc.name}
+	d := &backupsData{RestoreEnabled: s.restoreEnabledAt(rc), Server: rc.name}
 	if rc.local() {
 		d.RestoreRoot, d.RestoreReal = view.restoreRoot()
 	}
@@ -163,7 +163,7 @@ func (s *Server) backupsData(r *http.Request, sess auth.Session, rc reach) (*bac
 		card := sourceCard{SourceSummary: src, Active: active[src.ID], Attempts: attempts, NextRun: nextRun(src.Source, now)}
 		card.Level = levelAt(sess, rc, src.Source)
 		// Nothing is started on another server from here in this version.
-		card.CanBackup = rc.local() && card.Level >= access.Backup
+		card.CanBackup = (rc.local() || s.hostsClient(rc)) && card.Level >= access.Backup
 		card.SignInToBackup = rc.local() && !signedIn && src.Access.OffersAccounts(access.Backup)
 		if src.ScheduleMinutes != nil {
 			card.Minutes = *src.ScheduleMinutes
@@ -174,7 +174,7 @@ func (s *Server) backupsData(r *http.Request, sess auth.Session, rc reach) (*bac
 }
 
 func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, sess auth.Session) {
-	rc, err := s.reachOfRequest(r)
+	rc, err := s.reachVisible(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -186,7 +186,7 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, sess auth
 	}
 	d.Tabs, d.TabsPath = s.scopeTabs(r.Context(), rc), "/backups"
 	p := s.newPage(r, sess, "backups.title", "backups")
-	p.Scope = rc.name
+	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
 	p.Data = d
 	s.render(w, r, "backups", http.StatusOK, p)
 }
@@ -196,11 +196,18 @@ func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request, sess au
 		s.fail(w, r, http.StatusBadRequest, "errors.generic")
 		return
 	}
-	src, ok := s.source(w, r, sess, intParam(r, "source_id"), access.Backup)
-	if !ok {
+	act, err := s.actionsFor(r, sess)
+	if err != nil {
+		s.handleErr(w, r, err)
 		return
 	}
-	job, created, err := s.svc.StartBackup(r.Context(), s.actor(r, sess), src.ID, r.PostFormValue("rehash") != "")
+	id := intParam(r, "source_id")
+	src, err := act.source(r.Context(), sess, id, access.Backup)
+	if err != nil {
+		s.folderRefused(w, r, sess, id, access.Backup, err)
+		return
+	}
+	job, created, err := act.startBackup(r.Context(), s.actor(r, sess), src.ID, r.PostFormValue("rehash") != "")
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -209,11 +216,12 @@ func (s *Server) handleRunBackup(w http.ResponseWriter, r *http.Request, sess au
 		// The job that is already there may be an automatic one that is forgotten when it finds nothing changed,
 		// so its page is not promised; the Backups page shows it for as long as it exists.
 		s.setFlash(w, "info", "flash.backup_already")
-		http.Redirect(w, r, "/backups", http.StatusSeeOther)
+		http.Redirect(w, r, buildURL("/backups", "server", act.rc.name), http.StatusSeeOther)
 		return
 	}
+	// The backup of a person's computer runs when the computer next asks its host.
 	s.setFlash(w, "ok", "flash.backup_queued")
-	http.Redirect(w, r, "/jobs/"+strconv.FormatInt(job.ID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, buildURL("/jobs/"+strconv.FormatInt(job.ID, 10), "server", act.rc.name), http.StatusSeeOther)
 }
 
 func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request, sess auth.Session) {
@@ -266,7 +274,7 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request, sess auth.Ses
 		return
 	}
 	ctx := r.Context()
-	rc, err := s.reachOfRequest(r)
+	rc, err := s.reachVisible(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -302,7 +310,7 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request, sess auth.Ses
 	// A job of another server is not stopped from here in this version.
 	if src != nil {
 		names[src.ID] = src.Name
-		d.CanCancel = rc.local() && job.Active() && mayCancel(sess, levelOn(sess, *src), job)
+		d.CanCancel = (rc.local() || s.hostsClient(rc)) && job.Active() && mayCancel(sess, levelAt(sess, rc, *src), job)
 	} else if isAdmin(sess) {
 		d.CanCancel = rc.local() && job.Active()
 	}
@@ -340,7 +348,7 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request, sess auth.Ses
 		}
 	}
 	p := s.newPage(r, sess, "job.title", "backups")
-	p.Scope = rc.name
+	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
 	p.Data = d
 	s.render(w, r, "job", http.StatusOK, p)
 }
@@ -352,25 +360,30 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request, sess au
 		return
 	}
 	ctx := r.Context()
-	job, err := s.svc.Job(ctx, id)
+	act, err := s.actionsFor(r, sess)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
 	}
-	src, err := s.jobSource(ctx, sess, job, access.Browse)
+	job, err := act.job(ctx, id)
+	if err != nil {
+		s.handleErr(w, r, err)
+		return
+	}
+	src, err := s.jobSourceAt(ctx, sess, act.rc, job, access.Browse)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
 	}
 	level := access.Full
 	if src != nil {
-		level = levelOn(sess, *src)
+		level = levelAt(sess, act.rc, *src)
 	}
 	if !mayCancel(sess, level, job) {
 		s.levelDenied(w, r, sess, job.SourceID, access.Backup)
 		return
 	}
-	ok, err := s.svc.CancelJob(ctx, s.actor(r, sess), id)
+	ok, err := act.cancelJob(ctx, s.actor(r, sess), id)
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -378,7 +391,7 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request, sess au
 	if ok {
 		s.setFlash(w, "info", "flash.job_cancel_requested")
 	}
-	http.Redirect(w, r, "/jobs/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+	http.Redirect(w, r, buildURL("/jobs/"+strconv.FormatInt(id, 10), "server", act.rc.name), http.StatusSeeOther)
 }
 
 func (s *Server) cat() *catalog.Store { return s.svc.Catalog() }

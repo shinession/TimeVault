@@ -38,6 +38,10 @@ const (
 	ActionSiteRestart = "site.restart"
 )
 
+// ActionClientAccount: an administrator allowed an account to back up its computers, changed its limit of space, or took the
+// account away (docs/client-plan.md).
+const ActionClientAccount = "client.account"
+
 // ActorUpdater is the actor of what the service does to itself: the replacement of its program by a newer one.
 const ActorUpdater = "updater"
 

@@ -70,7 +70,7 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess aut
 	}
 	ctx := r.Context()
 	p := s.newPage(r, sess, "explorer.title", "explorer")
-	p.Scope = rc.name
+	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
 	if sel == nil {
 		p.Data = &explorerData{NoSources: true, Groups: groups, Server: rc.name, Unavailable: unavailable}
 		s.render(w, r, "explorer", http.StatusOK, p)
@@ -246,6 +246,28 @@ func (s *Server) pickFolder(r *http.Request, sess auth.Session) (groups []source
 			}
 			all = append(all, listed{prc, list})
 		}
+		// The computers of people: only those of which the visitor may see a folder are listed, and nothing else tells
+		// that the others exist (docs/client-plan.md, 3.3).
+		clients, err := s.opts.Group.Clients(ctx)
+		if err != nil {
+			s.log.Warn("the clients of the group could not be listed", "error", err)
+		}
+		for _, e := range clients {
+			asked := e.Name == wantServer
+			prc, err := s.reachFor(ctx, e)
+			var list []catalog.SourceSummary
+			if err == nil {
+				list, err = s.visibleSourcesAt(ctx, sess, prc)
+			}
+			if err != nil || len(list) == 0 {
+				if err != nil && ctx.Err() == nil && e.Readable() {
+					s.log.Debug("the folders of a client could not be read", "client", e.Name, "error", err)
+				}
+				continue
+			}
+			known = known || asked
+			all = append(all, listed{prc, list})
+		}
 		if !known {
 			return nil, reach{}, nil, nil, service.ErrNotFound
 		}
@@ -321,7 +343,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request, sess auth
 	}
 	ctx := r.Context()
 	p := s.newPage(r, sess, "history.title", "history")
-	p.Scope = rc.name
+	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
 	if sel == nil {
 		p.Data = &historyData{NoSources: true, Groups: groups, Server: rc.name, Unavailable: unavailable}
 		s.render(w, r, "history", http.StatusOK, p)
@@ -329,7 +351,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request, sess auth
 	}
 	d := &historyData{
 		Groups: groups, Server: rc.name, Unavailable: unavailable, Source: sel.Source,
-		RestoreEnabled: rc.local() && s.svc.RestoreEnabled(), DefaultDest: defaultDest(time.Now()),
+		RestoreEnabled: s.restoreEnabledAt(rc), DefaultDest: defaultDest(time.Now()),
 	}
 	p.Data = d
 	if sel.Latest == nil {
@@ -438,12 +460,12 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request, sess aut
 		}
 	}
 	p := s.newPage(r, sess, "versions.title", "history")
-	p.Scope = rc.name
+	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
 	p.locate(src, rel)
 	s.viewerAt(ctx, sess, rc).versions(hist.Versions)
 	p.Data = &versionsData{
 		Source: src, Server: rc.name, Hist: hist, Crumbs: crumbsFor(rel), ParentRel: parent,
-		DefaultDest: defaultDest(time.Now()), RestoreEnabled: rc.local() && s.svc.RestoreEnabled(), BackURL: back,
+		DefaultDest: defaultDest(time.Now()), RestoreEnabled: s.restoreEnabledAt(rc), BackURL: back,
 	}
 	s.render(w, r, "versions", http.StatusOK, p)
 }

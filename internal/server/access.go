@@ -40,6 +40,20 @@ func levelAt(sess auth.Session, rc reach, src catalog.Source) access.Level {
 	if rc.local() {
 		return levelOn(sess, src)
 	}
+	// A folder of a person's computer is private: the person has full control, the grants of the folder work as everywhere,
+	// and being an administrator gives nothing (docs/client-plan.md, 3.3). The local administrator is not a company account
+	// and is not given anything there.
+	if pc := rc.client(); pc != nil {
+		switch {
+		case ownerOf(sess, pc):
+			return access.Full
+		case sess.Can(auth.PermSite) || sess.AuthDisabled:
+			return access.None
+		}
+		who := whoIs(sess)
+		who.Admin = false
+		return src.Access.LevelFor(who)
+	}
 	if sess.Can(auth.PermSite) {
 		return access.Browse
 	}

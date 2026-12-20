@@ -13,6 +13,7 @@
     {{if .CanCancel}}
     <form method="post" action="{{url (printf "/jobs/%d/cancel" .View.Job.ID)}}" class="tv-inline-form">
       {{template "csrf" $}}
+      {{if .Server}}<input type="hidden" name="server" value="{{.Server}}">{{end}}
       <button class="tv-btn" type="submit">{{$.T "job.cancel"}}</button>
     </form>
     {{end}}

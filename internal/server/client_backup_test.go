@@ -24,7 +24,9 @@ import (
 	"timevault/internal/clientapi"
 	"timevault/internal/db"
 	"timevault/internal/db/dbtest"
+	"timevault/internal/host"
 	"timevault/internal/repository"
+	"timevault/internal/restore"
 )
 
 // computer is a client of userID as the program on the computer will be: its connection to the host and a folder of the
@@ -403,5 +405,97 @@ func TestTheHostDeletesTheOldVersionsAfterABackupOfAComputer(t *testing.T) {
 	}
 	if _, err := stored.Stat(repository.Hash(sha256.Sum256([]byte("alpha, second")))); err != nil {
 		t.Fatalf("the content of the version that stays: %v", err)
+	}
+}
+
+func TestAComputerRestoresFromItsHost(t *testing.T) {
+	h := newHostHarness(t)
+	c := newComputer(t, h, false)
+	ctx := context.Background()
+	video := make([]byte, 9<<20)
+	if _, err := rand.Read(video); err != nil {
+		t.Fatal(err)
+	}
+	c.write(t, "video.bin", string(video))
+	p, err := c.backup(t, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := restore.Request{SourceID: c.source, PointID: p.ID, Paths: []string{"a.txt", "video.bin", "docs"}, DestName: "r1", Policy: restore.PolicySkip}
+	pc, err := h.reg.PC(ctx, c.name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.host.PreviewRestore(ctx, pc, userID, req); !errors.Is(err, host.ErrNoRestoreFolder) {
+		t.Fatalf("a restore before the computer said where restores go = %v", err)
+	}
+	restores := filepath.Join(t.TempDir(), "Restores")
+	if err := c.conn.Call(ctx, clientapi.OpSync, clientapi.SyncRequest{Version: "1.4.0", RestoreRoot: restores}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if pc, err = h.reg.PC(ctx, c.name); err != nil {
+		t.Fatal(err)
+	}
+	// The pages plan the restore from the catalog alone, and queue it.
+	plan, token, err := h.host.PreviewRestore(ctx, pc, userID, req)
+	if err != nil || plan.Totals.Files != 4 || plan.DestDir != filepath.Join(restores, "r1") {
+		t.Fatalf("PreviewRestore = %+v, %v", plan.Totals, err)
+	}
+	if _, err := h.host.StartRestore(ctx, pc, userID, req, token+"x", false); err == nil {
+		t.Fatal("a restore with a wrong confirmation was queued")
+	}
+	job, err := h.host.StartRestore(ctx, pc, userID, req, token, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The computer learns of it, claims it and runs it.
+	var sync clientapi.SyncAnswer
+	if err := c.conn.Call(ctx, clientapi.OpSync, clientapi.SyncRequest{Version: "1.4.0"}, &sync); err != nil || len(sync.Jobs) != 1 ||
+		sync.Jobs[0].Kind != clientapi.KindRestore || sync.Jobs[0].Restore == nil || sync.Jobs[0].Restore.DestName != "r1" {
+		t.Fatalf("sync = %+v, %v; want the restore", sync, err)
+	}
+	var claim clientapi.JobClaimAnswer
+	if err := c.conn.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: job.ID}, &claim); err != nil {
+		t.Fatal(err)
+	}
+	m, err := client.NewRestorer(c.conn, claim.Job.ID, claim.Source.ID, client.NewRepository(c.conn, claim.Job.ID), restores, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := client.NewJobReporter(c.conn, claim.Job.ID, 0)
+	res, err := m.Execute(ctx, claim.Job.ID, *claim.Job.Restore, rep.Restore())
+	if err != nil {
+		t.Fatalf("the restore on the computer: %v", err)
+	}
+	if err := rep.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.conn.Call(ctx, clientapi.OpJobFinish, clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobSucceeded, Restore: &res}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]string{"a.txt": "alpha", "docs/b.txt": "bravo", "docs/deep/c.txt": "charlie", "video.bin": string(video)} {
+		got, err := os.ReadFile(filepath.Join(restores, "r1", filepath.FromSlash(rel)))
+		if err != nil || string(got) != want {
+			t.Fatalf("the restored %s: %d bytes, %v", rel, len(got), err)
+		}
+	}
+	var state string
+	var items, finished int
+	if err := c.pool.QueryRow(ctx, `SELECT (SELECT state FROM jobs WHERE id = $1), (SELECT count(*) FROM restore_items WHERE job_id = $1),
+		(SELECT count(*) FROM audit_events WHERE action = 'restore.finish' AND result = 'ok')`, job.ID).Scan(&state, &items, &finished); err != nil ||
+		state != "succeeded" || items < 4 || finished != 1 {
+		t.Fatalf("the restore job is %s with %d items and %d audit events, %v", state, items, finished, err)
+	}
+
+	// A restore that replaces files has to say so.
+	over := req
+	over.Policy, over.DestName = restore.PolicyOverwrite, "r2"
+	if _, token, err = h.host.PreviewRestore(ctx, pc, userID, over); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.host.StartRestore(ctx, pc, userID, over, token, false); !errors.Is(err, restore.ErrNotConfirmed) {
+		t.Fatalf("an overwriting restore without confirmation = %v", err)
 	}
 }

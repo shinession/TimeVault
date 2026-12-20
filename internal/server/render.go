@@ -54,8 +54,12 @@ type Page struct {
 	AvatarURL string
 	// Scope is the name of the other server whose folders the page shows; empty on the pages of this server's own folders.
 	Scope string
+	// ScopeActs says that the folders of the scope can be worked on from here: a person's computer that this server keeps.
+	ScopeActs bool
 	// Group says that this server is in a group of servers that share the database, so the pages offer the servers.
 	Group bool
+	// Clients says that the register of the group has the clients on people's computers (version 3).
+	Clients bool
 
 	loc    *Locale
 	tz     *time.Location
@@ -72,9 +76,13 @@ func (p *Page) SignedIn() bool { return p.sess.SignedIn() }
 // CanRestore reports whether the visitor may restore from the folders they can browse: every signed-in account may. A
 // restore is only made from the folders of this server in this version, so the pages of another server's folders do
 // not offer it.
-func (p *Page) CanRestore() bool { return p.Scope == "" && p.sess.SignedIn() }
+func (p *Page) CanRestore() bool { return (p.Scope == "" || p.ScopeActs) && p.sess.SignedIn() }
 func (p *Page) CanAudit() bool   { return p.sess.Can(auth.PermAudit) }
 func (p *Page) CanManage() bool  { return p.sess.Can(auth.PermManage) }
+
+// ShowClients says whether the navigation offers the computers of people: to administrators, in a group whose register has
+// them.
+func (p *Page) ShowClients() bool { return p.Clients && p.sess.Can(auth.PermManage) }
 
 // CanSite reports whether the visitor is the local administrator, who alone may open the Site settings.
 func (p *Page) CanSite() bool { return p.sess.Can(auth.PermSite) }
@@ -394,7 +402,7 @@ func (s *Server) newPage(r *http.Request, sess auth.Session, titleKey, nav strin
 	p := &Page{
 		Nav: nav, Lang: loc.lang, User: sess.User, Name: sess.Name, CSRF: sess.CSRF, Version: s.opts.Version, AssetVer: s.assetVer,
 		AuthDisabled: sess.AuthDisabled, RequestURI: returnURI(r), loc: loc, tz: s.opts.Location, sess: sess,
-		Notice: s.updateNotice(sess, loc), AvatarURL: s.opts.AvatarURL, avatar: s.avatarID, Group: s.opts.Group != nil,
+		Notice: s.updateNotice(sess, loc), AvatarURL: s.opts.AvatarURL, avatar: s.avatarID, Group: s.opts.Group != nil, Clients: s.opts.Group != nil && s.opts.Group.Registry().ClientColumns(),
 	}
 	if p.Name == "" {
 		p.Name = p.User

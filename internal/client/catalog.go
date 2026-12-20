@@ -10,6 +10,7 @@ import (
 	"timevault/internal/backup"
 	"timevault/internal/catalog"
 	"timevault/internal/clientapi"
+	"timevault/internal/restore"
 )
 
 // ErrNotOnClient: that work of the catalog is the host's (the deletion of old versions and of content, the
@@ -23,7 +24,10 @@ type Catalog struct {
 	job, source int64
 }
 
-var _ backup.Catalog = (*Catalog)(nil)
+var (
+	_ backup.Catalog  = (*Catalog)(nil)
+	_ restore.Catalog = (*Catalog)(nil)
+)
 
 // NewCatalog is the catalog for a job that the computer claimed (jobs/claim), of the folder source.
 func NewCatalog(conn *Conn, job, source int64) *Catalog {
@@ -56,9 +60,21 @@ func (c *Catalog) GetSource(ctx context.Context, id int64) (catalog.Source, erro
 	return src, c.conn.Call(ctx, clientapi.OpCatalogSource, c.req(), &src)
 }
 
-// ListSources is not needed by a backup.
-func (c *Catalog) ListSources(context.Context) ([]catalog.SourceSummary, error) {
-	return nil, ErrNotOnClient
+// ListSources lists the folders of the computer: a restore checks that its restore folder overlaps none of them.
+func (c *Catalog) ListSources(ctx context.Context) ([]catalog.SourceSummary, error) {
+	var out []catalog.SourceSummary
+	return out, c.conn.Call(ctx, clientapi.OpCatalogSources, c.req(), &out)
+}
+
+// ResolveAt is the entry at rel in the folder of the job at a recovery point, for a restore.
+func (c *Catalog) ResolveAt(ctx context.Context, sourceID int64, seq int, rel string) (catalog.Entry, error) {
+	var e catalog.Entry
+	if err := c.checkSource(sourceID); err != nil {
+		return e, err
+	}
+	r := c.req()
+	r.Seq, r.Rel = seq, rel
+	return e, c.conn.Call(ctx, clientapi.OpCatalogResolve, r, &e)
 }
 
 func (c *Catalog) LatestCommitted(ctx context.Context, sourceID int64) (catalog.Point, error) {

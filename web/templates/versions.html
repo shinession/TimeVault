@@ -49,6 +49,7 @@
               <input type="hidden" name="point_id" value="{{.FirstPointID}}">
               <input type="hidden" name="paths" value="{{$.Data.Hist.Rel}}">
               <input type="hidden" name="dest_name" value="{{$.Data.DefaultDest}}">
+              {{if $.Data.Server}}<input type="hidden" name="server" value="{{$.Data.Server}}">{{end}}
               <button class="tv-btn tv-btn-small" type="submit">{{template "icon" "restore"}} {{$.T "versions.restore"}}</button>
             </form>
             {{end}}

@@ -6,6 +6,7 @@ import (
 
 	"timevault/internal/catalog"
 	"timevault/internal/clientapi"
+	"timevault/internal/jobs"
 	"timevault/internal/pathutil"
 )
 
@@ -48,6 +49,20 @@ func (h *Host) Catalog(ctx context.Context, token, op string, req clientapi.Cata
 	defer r.mu.Unlock()
 	cat := catalog.NewStore(r.pool)
 	switch op {
+	case clientapi.OpCatalogBegin, clientapi.OpCatalogApply, clientapi.OpCatalogCommit, clientapi.OpCatalogFail, clientapi.OpCatalogDiscard:
+		if r.job.Kind != jobs.KindBackup {
+			return nil, fmt.Errorf("%w: only a backup writes the catalog", ErrInvalid)
+		}
+	}
+	switch op {
+	case clientapi.OpCatalogSources:
+		// For a restore: the computer checks that its restore folder overlaps none of its folders.
+		return cat.ListSources(ctx)
+	case clientapi.OpCatalogResolve:
+		if err := checkField("path", req.Rel, false, maxRel); err != nil {
+			return nil, err
+		}
+		return cat.ResolveAt(ctx, r.src.ID, req.Seq, req.Rel)
 	case clientapi.OpCatalogSource:
 		return cat.GetSource(ctx, r.src.ID)
 	case clientapi.OpCatalogLatest:

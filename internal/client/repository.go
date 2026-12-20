@@ -17,6 +17,7 @@ import (
 	"timevault/internal/chunk"
 	"timevault/internal/clientapi"
 	"timevault/internal/repository"
+	"timevault/internal/restore"
 )
 
 // Repository is the repository of the computer as the backup engine sees it while the computer runs a job, when the content
@@ -34,7 +35,10 @@ type Repository struct {
 	known map[repository.Hash]int64
 }
 
-var _ backup.Repository = (*Repository)(nil)
+var (
+	_ backup.Repository  = (*Repository)(nil)
+	_ restore.Repository = (*Repository)(nil)
+)
 
 // NewRepository is the repository for a job that the computer claimed.
 func NewRepository(conn *Conn, job int64) *Repository {
@@ -242,6 +246,74 @@ func (r *Repository) Health() repository.Health {
 		return repository.Health{Detail: err.Error()}
 	}
 	return repository.Health{OK: a.OK, Detail: a.Detail}
+}
+
+// Open reads an object from the host, for a restore. The reader asks the host when it is first read, and again from the
+// place it was moved to after a Seek, so a restore that is cut off goes on where it stopped.
+func (r *Repository) Open(h repository.Hash) (io.ReadSeekCloser, error) {
+	size, err := r.stat(h)
+	if err != nil {
+		return nil, err
+	}
+	return &remoteObject{conn: r.conn, hash: h, size: size}, nil
+}
+
+// remoteObject is an object of the host read over HTTP with Range.
+type remoteObject struct {
+	conn *Conn
+	hash repository.Hash
+	size int64
+	pos  int64
+	body io.ReadCloser
+}
+
+func (o *remoteObject) Read(p []byte) (int, error) {
+	if o.pos >= o.size {
+		return 0, io.EOF
+	}
+	if o.body == nil {
+		body, err := o.conn.Download(context.Background(), o.hash, o.pos)
+		if err != nil {
+			return 0, err
+		}
+		o.body = body
+	}
+	n, err := o.body.Read(p)
+	o.pos += int64(n)
+	if errors.Is(err, io.EOF) && o.pos < o.size {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
+}
+
+func (o *remoteObject) Seek(offset int64, whence int) (int64, error) {
+	var pos int64
+	switch whence {
+	case io.SeekStart:
+		pos = offset
+	case io.SeekCurrent:
+		pos = o.pos + offset
+	case io.SeekEnd:
+		pos = o.size + offset
+	default:
+		return 0, errors.New("client: invalid whence")
+	}
+	if pos < 0 {
+		return 0, errors.New("client: negative position")
+	}
+	if pos != o.pos && o.body != nil {
+		_ = o.body.Close()
+		o.body = nil
+	}
+	o.pos = pos
+	return pos, nil
+}
+
+func (o *remoteObject) Close() error {
+	if o.body != nil {
+		return o.body.Close()
+	}
+	return nil
 }
 
 // The rest is the host's work.

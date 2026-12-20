@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"timevault/internal/audit"
+	"timevault/internal/auth"
 	"timevault/internal/clientapi"
 	"timevault/internal/cluster"
 	"timevault/internal/config"
@@ -34,7 +36,7 @@ type hostHarness struct {
 	host *host.Host
 }
 
-func newHostHarness(t *testing.T) *hostHarness {
+func newHostHarness(t *testing.T, tunes ...func(*server.Options)) *hostHarness {
 	t.Helper()
 	dbURL := os.Getenv(dbtest.EnvURL)
 	if dbURL == "" {
@@ -82,7 +84,12 @@ func newHostHarness(t *testing.T) *hostHarness {
 		}
 		t.Cleanup(keeper.Close)
 	}
-	hh.harness = newHarnessOpts(t, tune, func(o *server.Options) { o.Group, o.Host = members, keeper })
+	hh.harness = newHarnessOpts(t, tune, func(o *server.Options) {
+		o.Group, o.Host = members, keeper
+		for _, f := range tunes {
+			f(o)
+		}
+	})
 	hh.host = keeper
 	if err := hh.reg.Detect(ctx); err != nil {
 		t.Fatal(err)
@@ -382,5 +389,64 @@ func TestAClientRunsABackupJobOverTheProtocol(t *testing.T) {
 	e = clientapi.Error{}
 	if status := h.call(clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: docs.ID}, in.Token, &e); status != http.StatusConflict || e.Key != clientapi.ErrSourceOff {
 		t.Fatalf("jobs/start of a folder that is off = %d %+v", status, e)
+	}
+}
+
+func TestAClientSignsInWithItsWindowsAccount(t *testing.T) {
+	h := newHostHarness(t, func(o *server.Options) { o.SSOHost, o.SSORequireSameIP = ssoHost, true })
+	var start clientapi.SSOStartAnswer
+	if status := h.call(clientapi.OpSSOStart, struct{}{}, "", &start); status != http.StatusOK || start.Token == "" ||
+		!strings.HasPrefix(start.URL, ssoHost+"/sso/api/login?token=") || start.ExpiresIn <= 0 {
+		t.Fatalf("sso/start = %d %+v", status, start)
+	}
+	req := clientapi.SSOPollRequest{Token: start.Token, Computer: "LAPTOP-" + h.tag, Machine: cluster.MachineHash("laptop" + h.tag), Version: "1.4.0"}
+	poll := func() clientapi.SSOPollAnswer {
+		t.Helper()
+		h.clock.Advance(2 * time.Second)
+		var a clientapi.SSOPollAnswer
+		if status := h.call(clientapi.OpSSOPoll, req, "", &a); status != http.StatusOK {
+			t.Fatalf("sso/poll = %d", status)
+		}
+		return a
+	}
+	if a := poll(); a.Status != "pending" || a.SignIn != nil {
+		t.Fatalf("a poll before the sign-on service answered = %+v", a)
+	}
+	h.dir.setSSO(start.Token, auth.SSOResult{Status: "ok", ECode: userID, WindowsUser: `CO\e1001`, IP: "127.0.0.1", At: time.Now()})
+	a := poll()
+	if a.Status != "ok" || a.SignIn == nil || a.SignIn.Token == "" || a.SignIn.Owner != userID || a.SignIn.Client != "laptop-"+h.tag {
+		t.Fatalf("the poll after the sign-on = %+v", a)
+	}
+	var sync clientapi.SyncAnswer
+	if status := h.call(clientapi.OpSync, clientapi.SyncRequest{Version: "1.4.0"}, a.SignIn.Token, &sync); status != http.StatusOK {
+		t.Fatalf("a sync with the sign-in of the single sign-on = %d", status)
+	}
+	// The result is used up.
+	if again := poll(); again.Status != "expired" {
+		t.Fatalf("a second poll = %+v, want expired", again)
+	}
+	var logins int
+	if err := h.env.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE action = 'auth.login' AND detail->>'method' = 'client_sso'`).Scan(&logins); err != nil || logins != 1 {
+		t.Fatalf("audit events of the single sign-on of a computer = %d, %v", logins, err)
+	}
+
+	// An account that may not use a client is refused like with a password.
+	if status := h.call(clientapi.OpSSOStart, struct{}{}, "", &start); status != http.StatusOK {
+		t.Fatal(status)
+	}
+	h.dir.setSSO(start.Token, auth.SSOResult{Status: "ok", ECode: otherID, WindowsUser: `CO\e5005`, IP: "127.0.0.1", At: time.Now()})
+	req.Token = start.Token
+	h.clock.Advance(2 * time.Second)
+	var e clientapi.Error
+	if status := h.call(clientapi.OpSSOPoll, req, "", &e); status != http.StatusForbidden || e.Key != clientapi.ErrNotAllowed {
+		t.Fatalf("a single sign-on of an account that is not allowed = %d %+v", status, e)
+	}
+}
+
+func TestAHostWithoutSingleSignOnSaysSo(t *testing.T) {
+	h := newHostHarness(t)
+	var e clientapi.Error
+	if status := h.call(clientapi.OpSSOStart, struct{}{}, "", &e); status != http.StatusNotFound || e.Key != clientapi.ErrSSOOff {
+		t.Fatalf("sso/start without single sign-on = %d %+v", status, e)
 	}
 }

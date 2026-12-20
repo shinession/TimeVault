@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -51,6 +52,10 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 	switch op {
 	case clientapi.OpSignIn:
 		s.clientSignIn(w, r)
+	case clientapi.OpSSOStart:
+		s.clientSSOStart(w, r)
+	case clientapi.OpSSOPoll:
+		s.clientSSOPoll(w, r)
 	case clientapi.OpSync:
 		s.clientSync(w, r)
 	case clientapi.OpRevoke:
@@ -71,6 +76,8 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientJobReport(w, r)
 	case clientapi.OpJobFinish:
 		s.clientJobFinish(w, r)
+	case clientapi.OpJobItems:
+		s.clientJobItems(w, r)
 	case clientapi.OpCatalogWalk:
 		s.clientCatalogWalk(w, r)
 	case clientapi.OpContentObject, clientapi.OpContentPiece, clientapi.OpContentList:
@@ -84,7 +91,8 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 	case clientapi.OpContentDownload:
 		s.clientContentDownload(w, r)
 	case clientapi.OpCatalogSource, clientapi.OpCatalogLatest, clientapi.OpCatalogPoint, clientapi.OpCatalogRoot, clientapi.OpCatalogChildren,
-		clientapi.OpCatalogBegin, clientapi.OpCatalogApply, clientapi.OpCatalogCommit, clientapi.OpCatalogFail, clientapi.OpCatalogDiscard:
+		clientapi.OpCatalogBegin, clientapi.OpCatalogApply, clientapi.OpCatalogCommit, clientapi.OpCatalogFail, clientapi.OpCatalogDiscard,
+		clientapi.OpCatalogResolve, clientapi.OpCatalogSources:
 		s.clientCatalog(w, r, op)
 	default:
 		clientError(w, http.StatusNotFound, clientapi.ErrInvalidRequest, "no such operation")
@@ -121,6 +129,8 @@ func clientRefusal(err error) (status int, key, message string, ok bool) {
 	switch {
 	case errors.Is(err, host.ErrInvalid):
 		return http.StatusBadRequest, clientapi.ErrInvalidRequest, strings.TrimPrefix(err.Error(), "host: "), true
+	case errors.Is(err, errLocalAdminComputer):
+		return http.StatusForbidden, clientapi.ErrNotAllowed, err.Error(), true
 	case errors.Is(err, cluster.ErrUnknownToken):
 		return http.StatusUnauthorized, clientapi.ErrUnauthenticated, "the sign-in of this computer is not known or has ended: sign in again", true
 	case errors.Is(err, cluster.ErrNotAllowed):
@@ -159,6 +169,8 @@ func clientRefusal(err error) (status int, key, message string, ok bool) {
 		return http.StatusInsufficientStorage, clientapi.ErrNoSpace, "the disk of the server has too little free space", true
 	case errors.Is(err, host.ErrNotOnHost):
 		return http.StatusConflict, clientapi.ErrNotOnHost, "the content of this computer is in its own shared folder", true
+	case errors.Is(err, host.ErrNoRestoreFolder):
+		return http.StatusConflict, clientapi.ErrInvalidRequest, "the computer has not said yet where its restores go", true
 	case errors.Is(err, host.ErrMissing):
 		return http.StatusNotFound, clientapi.ErrMissing, strings.TrimPrefix(err.Error(), "host: "), true
 	}
@@ -224,11 +236,28 @@ func (s *Server) clientSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attempt.Succeeded()
-	if id.Ref == "" {
-		// The local administrator is not a company account, so it has no computer to back up.
-		failed("local_admin")
-		clientError(w, http.StatusForbidden, clientapi.ErrNotAllowed, "the local administrator cannot back up a computer: sign in with a company account")
+	answer, err := s.signInComputer(r, id, in, "client")
+	if err != nil {
+		s.clientFailed(w, r, err)
 		return
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// errLocalAdminComputer: the local administrator is not a company account, so it has no computer to back up.
+var errLocalAdminComputer = errors.New("the local administrator cannot back up a computer: sign in with a company account")
+
+// signInComputer signs a computer in for an account whose password or single sign-on was checked, writes the audit event
+// of the sign-in (method client or client_sso) and gives the answer.
+func (s *Server) signInComputer(r *http.Request, id auth.Identity, in clientapi.SignInRequest, method string) (clientapi.SignInAnswer, error) {
+	ip := s.clientIP(r)
+	failed := func(reason string) {
+		s.svc.Audit(r.Context(), audit.Event{Actor: truncate(id.ID, 64), Action: audit.ActionLoginFailed, Result: audit.ResultDenied, RemoteAddr: ip,
+			Detail: map[string]any{"reason": reason, "method": method, "computer": truncate(in.Computer, 64)}})
+	}
+	if id.Ref == "" {
+		failed("local_admin")
+		return clientapi.SignInAnswer{}, errLocalAdminComputer
 	}
 	sess, err := s.opts.Host.SignIn(r.Context(), host.SignIn{Owner: id.ID, OwnerName: id.Name, Computer: in.Computer, Machine: in.Machine,
 		Version: in.Version, TakeOver: in.TakeOver})
@@ -236,14 +265,60 @@ func (s *Server) clientSignIn(w http.ResponseWriter, r *http.Request) {
 		if !errors.Is(err, host.ErrInvalid) {
 			failed(refusal(err))
 		}
-		s.clientFailed(w, r, err)
-		return
+		return clientapi.SignInAnswer{}, err
 	}
 	noteUser(r.Context(), id.ID)
 	s.svc.Audit(r.Context(), audit.Event{Actor: id.ID, Action: audit.ActionLogin, RemoteAddr: ip,
-		Detail: map[string]any{"method": "client", "client": sess.PC.Name, "computer": truncate(sess.PC.Computer, 64), "took_over": sess.TookOver}})
-	writeJSON(w, http.StatusOK, clientapi.SignInAnswer{Client: sess.PC.Name, Token: sess.Token, Host: sess.PC.Host,
-		Owner: sess.PC.Owner, OwnerName: sess.PC.OwnerName, TookOver: sess.TookOver})
+		Detail: map[string]any{"method": method, "client": sess.PC.Name, "computer": truncate(sess.PC.Computer, 64), "took_over": sess.TookOver}})
+	return clientapi.SignInAnswer{Client: sess.PC.Name, Token: sess.Token, Host: sess.PC.Host,
+		Owner: sess.PC.Owner, OwnerName: sess.PC.OwnerName, TookOver: sess.TookOver}, nil
+}
+
+// clientSSOStart starts a single sign-on of a computer: the program opens the address in the browser of the person, who is
+// signed in to Windows, and asks sso/poll how it went. It is the flow of the login page, without a cookie.
+func (s *Server) clientSSOStart(w http.ResponseWriter, r *http.Request) {
+	var in struct{}
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	if !s.ssoEnabled() {
+		clientError(w, http.StatusNotFound, clientapi.ErrSSOOff, "single sign-on is not set up on this server: sign in with the password")
+		return
+	}
+	token, err := s.sso.start(s.clientIP(r), "", s.now())
+	switch {
+	case errors.Is(err, errSSOBusy):
+		clientError(w, http.StatusTooManyRequests, clientapi.ErrThrottled, "too many single sign-ons are waiting: try again in a few minutes")
+		return
+	case err != nil:
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientapi.SSOStartAnswer{Token: token, URL: s.opts.SSOHost + "/sso/api/login?token=" + url.QueryEscape(token),
+		ExpiresIn: int(ssoFlowTTL / time.Second)})
+}
+
+// clientSSOPoll says how a single sign-on of a computer went; when it succeeded, the computer is signed in as with signin.
+func (s *Server) clientSSOPoll(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.SSOPollRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	if !s.ssoEnabled() {
+		clientError(w, http.StatusNotFound, clientapi.ErrSSOOff, "single sign-on is not set up on this server: sign in with the password")
+		return
+	}
+	id, _, _, status := s.ssoResolve(r, in.Token, "client_sso")
+	if status != "" {
+		writeJSON(w, http.StatusOK, clientapi.SSOPollAnswer{Status: status})
+		return
+	}
+	answer, err := s.signInComputer(r, id, clientapi.SignInRequest{Computer: in.Computer, Machine: in.Machine, Version: in.Version, TakeOver: in.TakeOver}, "client_sso")
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientapi.SSOPollAnswer{Status: "ok", SignIn: &answer})
 }
 
 // refusal is the reason the audit trail gives for a sign-in of a client that the host refused.
@@ -398,7 +473,23 @@ func clientJob(j jobs.Job) clientapi.Job {
 	if err := json.Unmarshal(j.Params, &p); err == nil {
 		out.Rehash, out.Scheduled = p.Rehash, p.Scheduled
 	}
+	if req, ok := host.RestoreRequest(j); ok {
+		out.Restore = &req
+	}
 	return out
+}
+
+// clientJobItems records the outcome of items of a restore that the computer runs.
+func (s *Server) clientJobItems(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.JobItemsRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	if err := s.opts.Host.RestoreItems(r.Context(), bearer(r), in.ID, in.Items); err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
 }
 
 // clientJobStart queues a backup of a folder of the client.
@@ -439,11 +530,12 @@ func (s *Server) clientJobReport(w http.ResponseWriter, r *http.Request) {
 	for i, e := range in.Events {
 		rep.Events[i] = host.Event{Level: e.Level, Message: e.Message}
 	}
-	if err := s.opts.Host.Report(r.Context(), bearer(r), in.ID, rep); err != nil {
+	cancel, err := s.opts.Host.Report(r.Context(), bearer(r), in.ID, rep)
+	if err != nil {
 		s.clientFailed(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, struct{}{})
+	writeJSON(w, http.StatusOK, clientapi.JobReportAnswer{Cancel: cancel})
 }
 
 // clientJobFinish records how a job ended.
@@ -452,7 +544,7 @@ func (s *Server) clientJobFinish(w http.ResponseWriter, r *http.Request) {
 	if !decodeClient(w, r, &in) {
 		return
 	}
-	if err := s.opts.Host.Finish(r.Context(), bearer(r), in.ID, host.Outcome{State: in.State, Error: in.Error, PointID: in.PointID}); err != nil {
+	if err := s.opts.Host.Finish(r.Context(), bearer(r), in.ID, host.Outcome{State: in.State, Error: in.Error, PointID: in.PointID, Restore: in.Restore}); err != nil {
 		s.clientFailed(w, r, err)
 		return
 	}

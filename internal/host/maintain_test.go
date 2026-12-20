@@ -95,15 +95,23 @@ func TestALowerLimitOfAClientDeletesWhatItNoLongerKeeps(t *testing.T) {
 	if _, err := e.host.UpdateSource(ctx, h.s.Token, h.src.ID, host.SourceRequest{Name: "Documents", MaxVersions: &two, ConfirmPrune: true}, true); err != nil {
 		t.Fatal(err)
 	}
-	// The lower limit is applied in the background, right away.
+	// The lower limit is applied in the background, right away; the audit event of the sweep is written last.
+	audited := func() int {
+		var n int
+		if err := h.pool.QueryRow(ctx, `SELECT count(*) FROM audit_events WHERE action = 'retention.prune' AND actor = 'scheduler'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	deadline := time.Now().Add(20 * time.Second)
-	for h.versions("a.txt") != 2 || h.has("version one") {
+	for h.versions("a.txt") != 2 || h.has("version one") || audited() < 2 {
 		if time.Now().After(deadline) {
-			t.Fatalf("after the limit of 2: a.txt has %d versions, the content of the oldest is there: %v", h.versions("a.txt"), h.has("version one"))
+			t.Fatalf("after the limit of 2: a.txt has %d versions, the content of the oldest is there: %v, %d audit events",
+				h.versions("a.txt"), h.has("version one"), audited())
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	e.host.Close() // and the maintenance has ended
+	e.host.Close()
 	if !h.has("version two") || !h.has("version three") || !h.has("kept") {
 		t.Fatal("the content of the version that went must be swept, and only that")
 	}

@@ -53,6 +53,7 @@
   <div class="tv-card-head"><h2>{{$.T "restore.options"}}</h2></div>
   <form method="post" action="{{url "/restore/preview"}}" class="tv-form tv-form-grid">
     {{template "csrf" $}}
+    {{if .Server}}<input type="hidden" name="server" value="{{.Server}}">{{end}}
     <input type="hidden" name="source_id" value="{{.Plan.Request.SourceID}}">
     <input type="hidden" name="point_id" value="{{.Plan.Request.PointID}}">
     {{range .Paths}}<input type="hidden" name="paths" value="{{.}}">{{end}}
@@ -98,6 +99,7 @@
     <input type="hidden" name="dest_name" value="{{.Plan.Request.DestName}}">
     <input type="hidden" name="policy" value="{{.Policy}}">
     {{if .Partial}}<input type="hidden" name="allow_partial" value="1">{{end}}
+    {{if .Server}}<input type="hidden" name="server" value="{{.Server}}">{{end}}
     <input type="hidden" name="token" value="{{.Token}}">
     <input type="hidden" name="idem" value="{{.Idem}}">
     <p>{{$.T "restore.confirm_text" .Plan.Totals.Files .Plan.Totals.Dirs (bytes .Plan.Totals.Bytes)}}</p>
