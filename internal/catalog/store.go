@@ -53,6 +53,8 @@ type NewSource struct {
 	DisplayPath string
 	// MaxVersions is the most versions of one file to keep; nil means unlimited.
 	MaxVersions *int
+	// KeepDeletedDays is how many days the versions of a deleted file are kept; nil means for good.
+	KeepDeletedDays *int
 	// Access is who may do what with the folder; empty means only administrators can see it.
 	Access access.List
 }
@@ -71,6 +73,8 @@ type SourceUpdate struct {
 	DisplayPath string
 	// MaxVersions is the most versions of one file to keep; nil means unlimited.
 	MaxVersions *int
+	// KeepDeletedDays is how many days the versions of a deleted file are kept; nil means for good.
+	KeepDeletedDays *int
 	// Access replaces who may do what with the folder; nil leaves it as it is (an empty list removes every grant).
 	Access *access.List
 	// Authorize, when set, is called with the grants as they are stored at the moment of the change, inside the
@@ -81,13 +85,17 @@ type SourceUpdate struct {
 }
 
 // sourceColumns lists the columns scanSource reads; a missing display path comes back as "".
+//
+// The servers of a group read each other's schemas and update themselves one after another, so this program can read
+// a schema that an older one migrated. A column added after 1.1.0 (schema version 6), when servers began to do that,
+// is therefore read through the row as JSON, which gives NULL for a column that is not there yet instead of an error.
 const sourceColumns = `id, name, root_path, excludes, enabled, created_by, created_at, schedule_minutes, last_run_at, coalesce(display_path, ''),
-	max_versions, last_run_ms, last_walk_at, last_walk_items`
+	max_versions, last_run_ms, last_walk_at, last_walk_items, (to_jsonb(sources) ->> 'keep_deleted_days')::integer`
 
 func scanSource(row pgx.Row) (Source, error) {
 	var s Source
 	err := row.Scan(&s.ID, &s.Name, &s.RootPath, &s.Excludes, &s.Enabled, &s.CreatedBy, &s.CreatedAt, &s.ScheduleMinutes, &s.LastRunAt, &s.DisplayPath,
-		&s.MaxVersions, &s.LastRunMS, &s.LastWalkAt, &s.LastWalkItems)
+		&s.MaxVersions, &s.LastRunMS, &s.LastWalkAt, &s.LastWalkItems, &s.KeepDeletedDays)
 	return s, err
 }
 
@@ -182,10 +190,10 @@ func (s *Store) CreateSource(ctx context.Context, in NewSource) (Source, error) 
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	row := tx.QueryRow(ctx,
-		`INSERT INTO sources (name, root_path, root_key, excludes, created_by, schedule_minutes, display_path, max_versions)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`INSERT INTO sources (name, root_path, root_key, excludes, created_by, schedule_minutes, display_path, max_versions, keep_deleted_days)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 RETURNING `+sourceColumns,
-		in.Name, in.RootPath, RootKey(in.RootPath), excludes, in.CreatedBy, in.ScheduleMinutes, textOrNull(in.DisplayPath), in.MaxVersions)
+		in.Name, in.RootPath, RootKey(in.RootPath), excludes, in.CreatedBy, in.ScheduleMinutes, textOrNull(in.DisplayPath), in.MaxVersions, in.KeepDeletedDays)
 	src, err := scanSource(row)
 	if isUniqueViolation(err) {
 		return Source{}, fmt.Errorf("%w: a source with this name or folder is already registered", ErrConflict)
@@ -245,14 +253,15 @@ func (s *Store) UpdateSource(ctx context.Context, id int64, u SourceUpdate) (Sou
 		     root_path = CASE WHEN $10 THEN root_path ELSE $3 END,
 		     root_key  = CASE WHEN $10 THEN root_key  ELSE $4 END,
 		     excludes = $5, enabled = $6, schedule_minutes = $7, display_path = $8,
-		     max_versions = $9,
+		     max_versions = $9, keep_deleted_days = $11,
 		     last_run_at     = CASE WHEN $10 OR root_key = $4 THEN last_run_at ELSE NULL END,
 		     last_run_ms     = CASE WHEN $10 OR root_key = $4 THEN last_run_ms ELSE NULL END,
 		     last_walk_at    = CASE WHEN ($10 OR root_key = $4) AND excludes = $5 THEN last_walk_at ELSE NULL END,
 		     last_walk_items = CASE WHEN ($10 OR root_key = $4) AND excludes = $5 THEN last_walk_items ELSE NULL END
 		 WHERE id = $1
 		 RETURNING `+sourceColumns,
-		id, u.Name, u.RootPath, RootKey(u.RootPath), excludes, u.Enabled, u.ScheduleMinutes, textOrNull(u.DisplayPath), u.MaxVersions, u.KeepRoot)
+		id, u.Name, u.RootPath, RootKey(u.RootPath), excludes, u.Enabled, u.ScheduleMinutes, textOrNull(u.DisplayPath), u.MaxVersions, u.KeepRoot,
+		u.KeepDeletedDays)
 	src, err := scanSource(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Source{}, ErrNotFound

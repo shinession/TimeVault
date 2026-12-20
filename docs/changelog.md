@@ -4,6 +4,30 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.3.0
+
+The backups of files that were deleted from a monitored folder no longer stay for good: each folder says for how many days they are kept, and a daily cleanup deletes the ones whose days are over ([ADR 0020](./adr/0020-deleted-files-expire-after-a-number-of-days.md)).
+
+### Added
+
+- **Days deleted files are kept**, a setting of each monitored folder (Settings page; `keep_deleted_days` in `GET`, `POST` and `PATCH /api/v1/sources`): 1 to 3650, 0 keeps them for good. The days count from the recovery point that found the file gone. Until they are over the file can be restored from the Time Machine; then every version of it is deleted for good, the recovery points that showed it become **Partial**, and content that nothing needs any more is freed. The recovery points of the days that are kept are never touched.
+- **A daily look** by the scheduler, also when the service starts. A folder that holds something whose days are over gets a **Version cleanup** job, requested by `scheduler`; the others get none. The job log and the audit record `retention.prune` (`keep_deleted_days`, `expired_files`, `expired_versions`, `expired_folders`) say what went.
+- Migration `0007_keep_deleted_days.sql` adds `sources.keep_deleted_days` and gives the folders that exist 180 days.
+
+### Changed
+
+- The version cleanup applies both limits of a folder. The confirmation before a limit is lowered (`confirm_prune`) covers the days too, and says how many deleted files and versions would go. While a cleanup runs, the days cannot be changed (`prune_running`).
+- The explanation of **Partial** names both reasons.
+- A server reads the folders of another server of the group also when the schema of that server does not have the newest settings yet, so the servers can still be updated one after another.
+- The version number is 1.3.0.
+
+### Upgrading
+
+1. Replace the program, or release it for the automatic update. Migration `0007` is applied by `timevault-server migrate`, or at the start with `TIMEVAULT_AUTO_MIGRATE=true`. The order of the servers of a group does not matter.
+2. Every folder that exists keeps deleted files for 180 days from now on. **Before a deletion is 180 days old nothing is deleted**; look through the folders on the Settings page until then, and set 0 where deleted files have to stay for good, or fewer days where they need not.
+3. A moved or renamed file counts as deleted at its old place, and so does a file that a new exclude pattern leaves out.
+4. Version 1.2.1 can be started again on the migrated database: it does not know the setting and deletes nothing by age.
+
 ## 1.2.1
 
 Single sign-on can ask the company sign-on service itself for the result of a sign-in, with a key that belongs to TimeVault alone, instead of reading it from the shared Redis.
@@ -555,6 +579,30 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.3.0
+
+已从监控文件夹中删除的文件，它的备份不再永久保留：每个文件夹设置保留多少天，每天一次的清理会删除到期的内容（[ADR 0020](./adr/0020-deleted-files-expire-after-a-number-of-days.md)）。
+
+### 新增
+
+- **已删除文件保留的天数**，每个监控文件夹一项设置（设置页；API 中为 `GET`、`POST` 和 `PATCH /api/v1/sources` 的 `keep_deleted_days`）：1 到 3650，0 表示永久保留。天数从发现该文件已不在的那个恢复点算起。到期之前，可以从时间机器恢复该文件；到期后，它的每个版本被永久删除，曾经显示它的恢复点变为**不完整**，没有任何东西再需要的内容会被释放。保留天数以内的恢复点绝不会被触及。
+- 调度器**每天检查一次**，服务启动时也检查。有内容到期的文件夹会得到一个**版本清理**任务，由 `scheduler` 发起；其他文件夹没有任务。任务日志和审计记录 `retention.prune`（`keep_deleted_days`、`expired_files`、`expired_versions`、`expired_folders`）会说明清理了什么。
+- 迁移 `0007_keep_deleted_days.sql` 增加 `sources.keep_deleted_days`，并把现有的文件夹设为 180 天。
+
+### 变更
+
+- 版本清理会执行文件夹的两个上限。调低上限之前的确认（`confirm_prune`）也涵盖天数，并说明将删除多少个已删除的文件和多少个版本。清理运行期间不能更改天数（`prune_running`）。
+- **不完整**的说明写明了两种原因。
+- 即使组内另一台服务器的 schema 还没有最新的设置，本服务器也能读取它的文件夹，所以各服务器仍可以逐台更新。
+- 版本号为 1.3.0。
+
+### 升级
+
+1. 替换程序，或通过自动更新发布。迁移 `0007` 由 `timevault-server migrate` 应用，或在 `TIMEVAULT_AUTO_MIGRATE=true` 时于启动时应用。组内各服务器的更新顺序没有要求。
+2. 从此每个现有的文件夹都会把已删除的文件保留 180 天。**在某次删除满 180 天之前，不会删除任何内容**；请在此之前到设置页逐个看一下文件夹，需要永久保留已删除文件的填 0，不需要保留那么久的填更少的天数。
+3. 移动或改名的文件，在原来的位置算作已删除；被新的排除规则排除的文件也一样。
+4. 可以在已迁移的数据库上重新启动 1.2.1：它不认识这项设置，不会按时间删除任何内容。
 
 ## 1.2.1
 

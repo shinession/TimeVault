@@ -234,3 +234,41 @@ func TestAuditEventsAreAppendOnly(t *testing.T) {
 		t.Fatal("DELETE on audit_events must be rejected")
 	}
 }
+
+// Migration 7 gives the folders that exist 180 days for their deleted files; folders that are added later get what
+// they are told, and the column only takes NULL or 1 to 3650.
+func TestMigrationKeepsDeletedFilesOfExistingSourcesFor180Days(t *testing.T) {
+	pool := dbtest.New(t)
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`ALTER TABLE sources DROP COLUMN keep_deleted_days`,
+		`DELETE FROM schema_migrations WHERE version = 7`,
+		`INSERT INTO sources (name, root_path, root_key, created_by) VALUES ('old', 'D:\old', 'd:\old', 'tester')`,
+	} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applied, err := db.Migrate(ctx, pool, migrations.FS)
+	if err != nil || len(applied) != 1 || applied[0] != "0007_keep_deleted_days.sql" {
+		t.Fatalf("Migrate = %v, %v; want only 0007_keep_deleted_days.sql", applied, err)
+	}
+	insert := func(name string, days any) error {
+		_, err := pool.Exec(ctx, `INSERT INTO sources (name, root_path, root_key, created_by, keep_deleted_days) VALUES ($1, $1, $1, 'tester', $2)`, name, days)
+		return err
+	}
+	for name, days := range map[string]any{"good": nil, "least": 1, "most": 3650} {
+		if err := insert(name, days); err != nil {
+			t.Errorf("%v days: %v", days, err)
+		}
+	}
+	for name, days := range map[string]any{"zero": 0, "negative": -1, "too many": 3651} {
+		if err := insert(name, days); err == nil {
+			t.Errorf("%v days were stored", days)
+		}
+	}
+	var old, others int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT keep_deleted_days FROM sources WHERE name = 'old'), (SELECT count(*) FROM sources WHERE keep_deleted_days = 180)`).Scan(&old, &others); err != nil || old != 180 || others != 1 {
+		t.Errorf("the existing folder keeps deleted files %d days, %d folders have 180, %v", old, others, err)
+	}
+}

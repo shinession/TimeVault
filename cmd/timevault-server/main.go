@@ -56,7 +56,7 @@ import (
 
 // version is the one place the program version is written. The build command in docs/runbook.md does not
 // set it: -ldflags "-X main.version=..." would replace it, and an old copy of that command stamps an old number.
-var version = "1.2.1"
+var version = "1.3.0"
 
 func main() {
 	cmd := "serve"

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"timevault/internal/audit"
@@ -18,68 +19,98 @@ const (
 	// pruneHoldPoll is how often a restore or a verification that was queued before a deletion of old versions began
 	// looks again whether the deletion is over.
 	pruneHoldPoll = time.Second
+
+	// expiryEvery is how often the scheduler looks for deleted files that have been kept long enough, and
+	// expiryRetry how soon it looks again when that failed.
+	expiryEvery = 24 * time.Hour
+	expiryRetry = 10 * time.Minute
 )
 
 // ErrPruneRunning is returned when a restore or verification is requested for a folder whose older versions are being
-// deleted at this moment, and when the version limit of such a folder is to be changed.
+// deleted at this moment, and when the limits of such a folder (versions per file, days for deleted files) are to be
+// changed.
 var ErrPruneRunning = errors.New("old versions of this folder are being deleted; try again in a minute")
 
 // errFolderBusy means that a restore or a verification of the folder is queued or running. A cleanup that runs inside
 // a backup does not wait for it: it leaves the old versions to a cleanup job, which starts when the folder is quiet.
 var errFolderBusy = errors.New("a restore or verification of the folder is queued or running")
 
-// PruneNotConfirmedError means that lowering the number of versions kept per file would delete versions for good
-// and the request did not say that this is meant.
+// PruneNotConfirmedError means that keeping fewer versions per file, or deleted files for fewer days, would delete
+// backups for good and the request did not say that this is meant.
 type PruneNotConfirmedError struct {
-	// Files is how many files would lose versions, Versions how many versions in all.
+	// Files is how many files would lose versions to the limit of versions per file, Versions how many versions in all.
 	Files, Versions int64
+	// GoneFiles is how many deleted files would lose all their versions to the days they are kept, GoneVersions how
+	// many versions that is.
+	GoneFiles, GoneVersions int64
 }
 
 func (e *PruneNotConfirmedError) Error() string {
-	return fmt.Sprintf("this limit deletes %d older version(s) of %d file(s) for good; confirm that this is meant", e.Versions, e.Files)
+	var what []string
+	if e.Versions > 0 {
+		what = append(what, fmt.Sprintf("%d older version(s) of %d file(s)", e.Versions, e.Files))
+	}
+	if e.GoneFiles > 0 {
+		what = append(what, fmt.Sprintf("every backup of %d file(s) that were deleted from the folder (%d version(s))", e.GoneFiles, e.GoneVersions))
+	}
+	return "this limit deletes " + strings.Join(what, " and ") + " for good; confirm that this is meant"
 }
 
 type pruneParams struct {
 	SourceID int64 `json:"source_id"`
 }
 
-// limitLowered reports whether a folder went from keeping more versions of a file to keeping fewer. nil keeps all.
+// limitLowered reports whether a folder went from keeping more versions of a file, or deleted files for more days, to
+// keeping fewer. nil keeps all.
 func limitLowered(before, after *int) bool {
 	return after != nil && (before == nil || *after < *before)
 }
 
-// sameLimit reports whether two version limits are the same; nil keeps every version.
+// sameLimit reports whether two limits of versions or of days are the same; nil is no limit.
 func sameLimit(a, b *int) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
 
-// checkLowering refuses to lower the limit of a folder that has history when that would delete versions, unless the
-// request confirmed it.
-func (s *Service) checkLowering(ctx context.Context, id int64, cur catalog.Source, limit *int, confirmed bool) error {
-	if confirmed || !limitLowered(cur.MaxVersions, limit) {
+// checkLowering refuses to lower the limits of a folder that has history, the versions per file or the days that
+// deleted files are kept, when that would delete backups, unless the request confirmed it. A version that both limits
+// delete is counted by both.
+func (s *Service) checkLowering(ctx context.Context, id int64, cur catalog.Source, maxVersions, keepDeletedDays *int, confirmed bool) error {
+	fewerVersions, fewerDays := limitLowered(cur.MaxVersions, maxVersions), limitLowered(cur.KeepDeletedDays, keepDeletedDays)
+	if confirmed || (!fewerVersions && !fewerDays) {
 		return nil
 	}
 	has, err := s.cat.HasPoints(ctx, id)
 	if err != nil || !has {
 		return err
 	}
-	preview, err := s.cat.PreviewPrune(ctx, id, *limit)
-	if err != nil {
-		return err
+	var refused PruneNotConfirmedError
+	if fewerVersions {
+		preview, err := s.cat.PreviewPrune(ctx, id, *maxVersions)
+		if err != nil {
+			return err
+		}
+		refused.Files, refused.Versions = preview.Files, preview.Versions
 	}
-	if preview.Versions > 0 {
-		return &PruneNotConfirmedError{Files: preview.Files, Versions: preview.Versions}
+	if fewerDays {
+		preview, err := s.cat.PreviewExpired(ctx, id, *keepDeletedDays)
+		if err != nil {
+			return err
+		}
+		refused.GoneFiles, refused.GoneVersions = preview.Files, preview.Versions
+	}
+	if refused.Versions > 0 || refused.GoneFiles > 0 {
+		return &refused
 	}
 	return nil
 }
 
-// StartPrune queues the deletion of the versions that the limit of a folder makes unnecessary. It returns the
-// active cleanup of the folder, if there is one, instead of queueing a second. The job waits in the queue, holding
+// StartPrune queues the deletion of what the limits of a folder make unnecessary: the versions beyond the number kept
+// per file, and the files that were deleted longer ago than deleted files are kept. It returns the active cleanup of the folder, if there is one, instead of queueing a second. The job waits in the queue, holding
 // no worker, until no backup, restore or verification of the folder is running (see jobs.Runner).
 func (s *Service) StartPrune(ctx context.Context, a Actor, sourceID int64) (job jobs.Job, created bool, err error) {
 	src, err := s.Source(ctx, sourceID)
 	if err != nil {
 		return jobs.Job{}, false, err
 	}
-	if src.MaxVersions == nil {
+	if src.MaxVersions == nil && src.KeepDeletedDays == nil {
 		return jobs.Job{}, false, errors.New("the folder keeps every version; there is nothing to delete")
 	}
 	return s.jobs.Enqueue(ctx, jobs.NewJob{
@@ -145,23 +176,25 @@ func (s *Service) waitWhilePruning(ctx context.Context, rep *jobs.Reporter, sour
 	}
 }
 
-// pruneSource deletes what the version limit of a folder makes unnecessary: the older versions of its files and then
-// the repository content that no version needs any more. since is the sequence number of the recovery point that was
-// just committed, so that only the files it changed are looked at, or 0 for every file. insideBackup is set when it
-// runs as the last step of a backup: it then gives way to a restore or verification of the folder that is queued or
-// running (errFolderBusy) instead of waiting for it. A cleanup job needs no such check, the job queue does not start
-// it while one of them runs.
+// pruneSource deletes what the limits of a folder make unnecessary: the files that were deleted longer ago than they
+// are kept, the older versions of its other files, and then the repository content that no version needs any more.
+// since is the sequence number of the recovery point that was just committed, so that only the files it changed are
+// looked at for older versions, or 0 for every file. insideBackup is set when it runs as the last step of a backup: it
+// then gives way to a restore or verification of the folder that is queued or running (errFolderBusy) instead of
+// waiting for it, and leaves the deleted files to the cleanup job that the scheduler queues (queueExpired), because how
+// long ago they were deleted has nothing to do with that backup. A cleanup job needs no such check, the job queue does
+// not start it while one of them runs.
 func (s *Service) pruneSource(ctx context.Context, rep *jobs.Reporter, actor Actor, sourceID int64, since int, insideBackup bool) error {
 	started := time.Now()
 	src, err := s.Source(ctx, sourceID)
 	if err != nil {
 		return err
 	}
-	if src.MaxVersions == nil {
+	expire := src.KeepDeletedDays != nil && !insideBackup
+	if src.MaxVersions == nil && !expire {
 		rep.Event("info", "the folder keeps every version; nothing to delete")
 		return nil
 	}
-	limit := *src.MaxVersions
 
 	// The folder is marked before anything else is looked at: a restore or verification that is requested now is
 	// turned away, and one that is queued already waits for the deletion to end, rather than starting on versions
@@ -179,17 +212,38 @@ func (s *Service) pruneSource(ctx context.Context, rep *jobs.Reporter, actor Act
 		}
 	}
 
-	res, err := s.engine.Prune(ctx, sourceID, catalog.PruneOptions{Max: limit, SinceSeq: since}, backupReporter{rep})
-	detail := map[string]any{"limit": limit, "files": res.Files, "versions": res.Versions, "points_partial": res.PointsMarked}
+	// files and versions count what both steps deleted; expired_files and expired_versions say how much of it were
+	// deleted files.
+	var files, versions int64
+	var points int
+	detail := map[string]any{}
+	if expire {
+		var gone catalog.ExpireResult
+		gone, err = s.engine.ExpireDeleted(ctx, sourceID, catalog.ExpireOptions{Days: *src.KeepDeletedDays}, backupReporter{rep})
+		files, versions, points = gone.Files, gone.Versions, gone.PointsMarked
+		detail["keep_deleted_days"] = *src.KeepDeletedDays
+		detail["expired_files"], detail["expired_versions"], detail["expired_folders"] = gone.Files, gone.Versions, gone.Folders
+	}
+	if err == nil && src.MaxVersions != nil {
+		var res catalog.PruneResult
+		res, err = s.engine.Prune(ctx, sourceID, catalog.PruneOptions{Max: *src.MaxVersions, SinceSeq: since}, backupReporter{rep})
+		files, versions, points = files+res.Files, versions+res.Versions, points+res.PointsMarked
+		detail["limit"] = *src.MaxVersions
+	}
+	detail["files"], detail["versions"], detail["points_partial"] = files, versions, points
 	if since > 0 {
 		detail["since_seq"] = since
 	}
 	if err != nil {
+		if versions > 0 {
+			// What was deleted before the error left content behind that no other run would look for.
+			s.sweepPending.Store(true)
+		}
 		detail["error"] = truncate(err.Error(), 300)
 		_ = s.recordTimed(ctx, actor, audit.ActionRetentionPrune, "source", fmt.Sprint(sourceID), &sourceID, audit.ResultFailed, detail, time.Since(started))
 		return err
 	}
-	if res.Versions > 0 {
+	if versions > 0 {
 		// Content only they referred to can go now. A sweep that cannot run right away is left for the scheduler.
 		sweep, serr := s.engine.SweepObjects(ctx, backupReporter{rep})
 		switch {
@@ -206,10 +260,42 @@ func (s *Service) pruneSource(ctx context.Context, rep *jobs.Reporter, actor Act
 			}
 		}
 	}
-	if res.Versions > 0 || since == 0 {
+	if versions > 0 || since == 0 {
 		_ = s.recordTimed(ctx, actor, audit.ActionRetentionPrune, "source", fmt.Sprint(sourceID), &sourceID, audit.ResultOK, detail, time.Since(started))
 	}
 	return nil
+}
+
+// queueExpired queues a cleanup for every folder that still holds files which were deleted longer ago than the folder
+// keeps them, and reports whether it could look at all of them. A folder without such files gets no job, so the job
+// list stays free of cleanups that do nothing. A folder that is switched off is cleaned up too: its history stays, but
+// no longer than its settings say.
+func (s *Service) queueExpired(ctx context.Context) bool {
+	failed := func(sourceID int64, err error) {
+		if ctx.Err() == nil {
+			s.log.Warn("look for deleted files that were kept long enough", "source", sourceID, "error", err)
+		}
+	}
+	sources, err := s.cat.Sources(ctx)
+	if err != nil {
+		failed(0, err)
+		return false
+	}
+	ok := true
+	for _, src := range sources {
+		if src.KeepDeletedDays == nil {
+			continue
+		}
+		gone, err := s.cat.PreviewExpired(ctx, src.ID, *src.KeepDeletedDays)
+		if err == nil && gone.Any() {
+			_, _, err = s.StartPrune(ctx, Actor{User: schedulerActor}, src.ID)
+		}
+		if err != nil {
+			failed(src.ID, err)
+			ok = false
+		}
+	}
+	return ok
 }
 
 // pruneAfterBackup applies the version limit of a folder to the files its newest recovery point changed. It never

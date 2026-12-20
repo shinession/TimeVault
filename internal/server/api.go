@@ -105,7 +105,8 @@ type apiPoint struct {
 	Verification   string     `json:"verification"`
 	VerifiedAt     *time.Time `json:"verified_at,omitempty"`
 	Restorable     bool       `json:"restorable"`
-	// Partial is true when older versions of some files were deleted to stay within the folder's version limit, so
+	// Partial is true when versions were deleted to stay within the folder's limits (versions per file, days that
+	// deleted files are kept), so
 	// the point no longer shows every file as it was.
 	Partial        bool   `json:"partial"`
 	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
@@ -136,9 +137,11 @@ type apiSource struct {
 	// LastRunMS is how long the last backup run of the folder took, in milliseconds.
 	LastRunMS *int64 `json:"last_run_ms,omitempty"`
 	// MaxVersions is how many versions of one file are kept; null keeps them all.
-	MaxVersions *int      `json:"max_versions"`
-	CreatedAt   time.Time `json:"created_at"`
-	LatestPoint *apiPoint `json:"latest_point,omitempty"`
+	MaxVersions *int `json:"max_versions"`
+	// KeepDeletedDays is how many days the versions of a deleted file are kept; null keeps them for good.
+	KeepDeletedDays *int      `json:"keep_deleted_days"`
+	CreatedAt       time.Time `json:"created_at"`
+	LatestPoint     *apiPoint `json:"latest_point,omitempty"`
 	// Level is what the caller may do with the folder: browse, backup or full.
 	Level string `json:"level"`
 	// Access is who may do what with the folder, only given to those who may change it; AccessRev names the state of
@@ -158,7 +161,8 @@ func toAPISourceAt(src catalog.Source, sess auth.Session, rc reach) apiSource {
 	level := levelAt(sess, rc, src)
 	a := apiSource{
 		ID: src.ID, Name: src.Name, DisplayPath: src.DisplayPath, Excludes: src.Excludes, Enabled: src.Enabled,
-		ScheduleMinutes: src.ScheduleMinutes, LastRunAt: src.LastRunAt, LastRunMS: src.LastRunMS, MaxVersions: src.MaxVersions, CreatedAt: src.CreatedAt,
+		ScheduleMinutes: src.ScheduleMinutes, LastRunAt: src.LastRunAt, LastRunMS: src.LastRunMS, MaxVersions: src.MaxVersions,
+		KeepDeletedDays: src.KeepDeletedDays, CreatedAt: src.CreatedAt,
 		Level: level.String(),
 	}
 	if physicalAt(sess, rc) {
@@ -385,6 +389,7 @@ func (s *Server) apiAddSource(w http.ResponseWriter, r *http.Request, sess auth.
 		Excludes        []string     `json:"excludes"`
 		ScheduleMinutes *int         `json:"schedule_minutes"`
 		MaxVersions     *int         `json:"max_versions"`
+		KeepDeletedDays *int         `json:"keep_deleted_days"`
 		Access          *access.Spec `json:"access"`
 	}
 	if !decodeJSON(w, r, &body) {
@@ -404,7 +409,7 @@ func (s *Server) apiAddSource(w http.ResponseWriter, r *http.Request, sess auth.
 	}
 	src, err := s.svc.AddSource(r.Context(), s.actor(r, sess), backup.SourceRequest{
 		Name: body.Name, DisplayPath: body.DisplayPath, RootPath: body.RootPath, Excludes: body.Excludes, ScheduleMinutes: body.ScheduleMinutes,
-		MaxVersions: body.MaxVersions, Access: &grants,
+		MaxVersions: body.MaxVersions, KeepDeletedDays: body.KeepDeletedDays, Access: &grants,
 	})
 	if err != nil {
 		s.handleErr(w, r, err)
@@ -454,11 +459,12 @@ func (s *Server) apiUpdateSource(w http.ResponseWriter, r *http.Request, sess au
 		Enabled         *bool        `json:"enabled"`
 		ScheduleMinutes optionalInt  `json:"schedule_minutes"`
 		MaxVersions     optionalInt  `json:"max_versions"`
+		KeepDeletedDays optionalInt  `json:"keep_deleted_days"`
 		Access          *access.Spec `json:"access"`
 		// AccessRev is the access_rev of the folder that the access lists were made from. When it is sent and
 		// the grants of the folder have changed since, nothing is changed (409 access_changed).
 		AccessRev string `json:"access_rev"`
-		// ConfirmPrune says that deleting the older versions a lower limit makes unnecessary is meant.
+		// ConfirmPrune says that deleting what a lower limit of versions or days makes unnecessary is meant.
 		ConfirmPrune bool `json:"confirm_prune"`
 		// ConfirmLockout says that taking away the caller's own full control of the folder is meant.
 		ConfirmLockout bool `json:"confirm_lockout"`
@@ -471,7 +477,7 @@ func (s *Server) apiUpdateSource(w http.ResponseWriter, r *http.Request, sess au
 		return
 	}
 	req := backup.SourceRequest{Name: cur.Name, DisplayPath: cur.DisplayPath, RootPath: cur.RootPath, Excludes: cur.Excludes,
-		ScheduleMinutes: cur.ScheduleMinutes, MaxVersions: cur.MaxVersions, ConfirmPrune: body.ConfirmPrune}
+		ScheduleMinutes: cur.ScheduleMinutes, MaxVersions: cur.MaxVersions, KeepDeletedDays: cur.KeepDeletedDays, ConfirmPrune: body.ConfirmPrune}
 	enabled := cur.Enabled
 	if body.Name != nil {
 		req.Name = *body.Name
@@ -493,6 +499,9 @@ func (s *Server) apiUpdateSource(w http.ResponseWriter, r *http.Request, sess au
 	}
 	if body.MaxVersions.Set {
 		req.MaxVersions = body.MaxVersions.Value
+	}
+	if body.KeepDeletedDays.Set {
+		req.KeepDeletedDays = body.KeepDeletedDays.Value
 	}
 	rev := ""
 	if body.Access != nil {

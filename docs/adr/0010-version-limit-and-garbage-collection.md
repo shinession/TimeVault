@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted for 0.1.4 (2026-11-16). Extends [0001](./0001-recovery-point-history-model.md) (the history model) and [0002](./0002-content-addressed-repository.md) (the repository). It settles the "retention and garbage collection" item that the ADR index listed as undecided.
+Accepted for 0.1.4 (2026-11-16). Extends [0001](./0001-recovery-point-history-model.md) (the history model) and [0002](./0002-content-addressed-repository.md) (the repository). It settles the "retention and garbage collection" item that the ADR index listed as undecided. Since 1.3.0 [0020](./0020-deleted-files-expire-after-a-number-of-days.md) adds a second limit to the same cleanup: how many days deleted files are kept.
 
 ## Context
 
@@ -45,7 +45,7 @@ Accepted for 0.1.4 (2026-11-16). Extends [0001](./0001-recovery-point-history-mo
 
 ## 状态
 
-于 2026-11-16 在 0.1.4 中被接受。扩展 [0001](./0001-recovery-point-history-model.md)（历史记录模型）和 [0002](./0002-content-addressed-repository.md)（仓库）。它解决了 ADR 索引中列为"尚未决定"的"保留策略与垃圾回收"。
+于 2026-11-16 在 0.1.4 中被接受。扩展 [0001](./0001-recovery-point-history-model.md)（历史记录模型）和 [0002](./0002-content-addressed-repository.md)（仓库）。它解决了 ADR 索引中列为"尚未决定"的"保留策略与垃圾回收"。自 1.3.0 起，[0020](./0020-deleted-files-expire-after-a-number-of-days.md) 为同一个清理增加第二个上限：已删除文件保留的天数。
 
 ## 背景
 

@@ -24,6 +24,9 @@ var errBadMinutes = fmt.Errorf("%w: the interval must be a whole number of minut
 // errBadVersions is the same for the number of versions kept per file.
 var errBadVersions = fmt.Errorf("%w: the number of versions must be a whole number from 0 to %d", backup.ErrInvalidSource, backup.MaxVersionsLimit)
 
+// errBadKeepDays is the same for the days that deleted files are kept.
+var errBadKeepDays = fmt.Errorf("%w: the days must be a whole number from 0 to %d", backup.ErrInvalidSource, backup.MaxKeepDeletedDays)
+
 // nextRun is when the schedule of a source starts its next backup. It is nil
 // without a schedule and while the source is switched off.
 func nextRun(src catalog.Source, now time.Time) *time.Time {
@@ -50,6 +53,8 @@ type settingsForm struct {
 	Minutes     string
 	// MaxVersions is the number of versions kept per file as typed; "0" keeps them all.
 	MaxVersions string
+	// KeepDeletedDays is the number of days deleted files are kept as typed; "0" keeps them for good.
+	KeepDeletedDays string
 	// Access is who may do what as ticked in the editor; AccessSet is false when the form had no editor, which
 	// leaves the access of the folder as it is. AccessRev is the digest of the grants the editor was built from.
 	Access    access.Spec
@@ -71,14 +76,17 @@ func (f settingsForm) untouched() bool {
 func formOf(src catalog.Source) settingsForm {
 	f := settingsForm{
 		Name: src.Name, DisplayPath: src.DisplayPath, RootPath: src.RootPath, Excludes: strings.Join(src.Excludes, "\n"),
-		Enabled: src.Enabled, Minutes: strconv.Itoa(defaultScheduleMinutes), MaxVersions: "0", Access: src.Access.Spec(), AccessSet: true,
-		AccessRev: src.Access.Digest(),
+		Enabled: src.Enabled, Minutes: strconv.Itoa(defaultScheduleMinutes), MaxVersions: "0", KeepDeletedDays: "0",
+		Access: src.Access.Spec(), AccessSet: true, AccessRev: src.Access.Digest(),
 	}
 	if src.ScheduleMinutes != nil {
 		f.Scheduled, f.Minutes = true, strconv.Itoa(*src.ScheduleMinutes)
 	}
 	if src.MaxVersions != nil {
 		f.MaxVersions = strconv.Itoa(*src.MaxVersions)
+	}
+	if src.KeepDeletedDays != nil {
+		f.KeepDeletedDays = strconv.Itoa(*src.KeepDeletedDays)
 	}
 	return f
 }
@@ -88,6 +96,7 @@ func parseSourceForm(r *http.Request) (settingsForm, backup.SourceRequest, error
 		Name: r.PostFormValue("name"), DisplayPath: r.PostFormValue("display_path"), RootPath: r.PostFormValue("root_path"),
 		Excludes: r.PostFormValue("excludes"), Enabled: r.PostFormValue("enabled") != "", Scheduled: r.PostFormValue("schedule") != "",
 		Minutes: strings.TrimSpace(r.PostFormValue("schedule_minutes")), MaxVersions: strings.TrimSpace(r.PostFormValue("max_versions")),
+		KeepDeletedDays: strings.TrimSpace(r.PostFormValue("keep_deleted_days")),
 	}
 	f.Access, f.AccessSet = accessSpecOf(r)
 	f.AccessRev = r.PostFormValue("access_rev")
@@ -111,6 +120,15 @@ func parseSourceForm(r *http.Request) (settingsForm, backup.SourceRequest, error
 	} else {
 		f.MaxVersions = "0"
 	}
+	if f.KeepDeletedDays != "" {
+		n, err := strconv.Atoi(f.KeepDeletedDays)
+		if err != nil || n < 0 || n > backup.MaxKeepDeletedDays {
+			return f, req, errBadKeepDays
+		}
+		req.KeepDeletedDays = &n
+	} else {
+		f.KeepDeletedDays = "0"
+	}
 	return f, req, nil
 }
 
@@ -125,6 +143,8 @@ type settingsSource struct {
 	Minutes int
 	// Versions is how many versions of a file are kept; 0 when all of them are.
 	Versions int
+	// KeepDays is how many days deleted files are kept; 0 when they are kept for good.
+	KeepDays int
 	NextRun  *time.Time
 	// HasPoints locks the folder path: history belongs to a folder.
 	HasPoints bool
@@ -133,8 +153,8 @@ type settingsSource struct {
 	// an open form, because it lists every account of the directory.
 	Open   bool
 	Picker accessPicker
-	// Error shows why the form was rejected; NeedsConfirm adds the box that confirms a limit that deletes older
-	// versions, NeedsLockout the one that confirms taking away the visitor's own full control of the folder.
+	// Error shows why the form was rejected; NeedsConfirm adds the box that confirms limits that delete backups,
+	// NeedsLockout the one that confirms taking away the visitor's own full control of the folder.
 	Error        string
 	NeedsConfirm bool
 	NeedsLockout bool
@@ -165,7 +185,7 @@ type settingsFailure struct {
 	editID    int64
 	editForm  *settingsForm
 	editError string
-	// confirm asks the edit form to show the box that confirms deleting older versions; lockout the box that
+	// confirm asks the edit form to show the box that confirms deleting backups; lockout the box that
 	// confirms taking away the visitor's own full control of the folder.
 	confirm bool
 	lockout bool
@@ -180,8 +200,9 @@ func (s *Server) settingsData(r *http.Request, sess auth.Session, fail settingsF
 	}
 	d := &settingsData{
 		Deployment: s.opts.Deployment, Version: s.opts.Version, RestoreEnabled: s.svc.RestoreEnabled(), RepoFreePct: -1,
-		Update:  s.updateView(sess),
-		AddForm: settingsForm{Excludes: strings.Join(backup.DefaultExcludes, "\n"), Minutes: strconv.Itoa(defaultScheduleMinutes), MaxVersions: "0", AccessSet: true},
+		Update: s.updateView(sess),
+		AddForm: settingsForm{Excludes: strings.Join(backup.DefaultExcludes, "\n"), Minutes: strconv.Itoa(defaultScheduleMinutes), MaxVersions: "0",
+			KeepDeletedDays: strconv.Itoa(backup.DefaultKeepDeletedDays), AccessSet: true},
 	}
 	if fail.add != nil {
 		d.AddForm, d.AddError = *fail.add, fail.addError
@@ -214,6 +235,9 @@ func (s *Server) settingsData(r *http.Request, sess auth.Session, fail settingsF
 		}
 		if src.MaxVersions != nil {
 			card.Versions = *src.MaxVersions
+		}
+		if src.KeepDeletedDays != nil {
+			card.KeepDays = *src.KeepDeletedDays
 		}
 		if card.HasPoints, err = s.cat().HasPoints(ctx, src.ID); err != nil {
 			return nil, err
@@ -262,7 +286,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request, sess aut
 // settingsRejected shows the settings page again with the form that was rejected and why.
 func (s *Server) settingsRejected(w http.ResponseWriter, r *http.Request, sess auth.Session, fail settingsFailure, err error) {
 	status, key := classify(err)
-	if errors.Is(err, service.ErrNotFound) || (status == http.StatusInternalServerError && !errors.Is(err, errBadMinutes) && !errors.Is(err, errBadVersions)) {
+	if errors.Is(err, service.ErrNotFound) || (status == http.StatusInternalServerError && !errors.Is(err, errBadMinutes) && !errors.Is(err, errBadVersions) && !errors.Is(err, errBadKeepDays)) {
 		s.handleErr(w, r, err)
 		return
 	}
@@ -275,7 +299,14 @@ func (s *Server) settingsRejected(w http.ResponseWriter, r *http.Request, sess a
 	switch {
 	case errors.As(err, &unconfirmed):
 		fail.confirm = true
-		msg = p.T("settings.prune_confirm", unconfirmed.Versions, unconfirmed.Files)
+		var parts []string
+		if unconfirmed.Versions > 0 {
+			parts = append(parts, p.T("settings.prune_confirm", unconfirmed.Versions, unconfirmed.Files))
+		}
+		if unconfirmed.GoneFiles > 0 {
+			parts = append(parts, p.T("settings.expire_confirm", unconfirmed.GoneFiles, unconfirmed.GoneVersions))
+		}
+		msg = strings.Join(append(parts, p.T("settings.confirm_how")), " ")
 	case errors.Is(err, errLockout):
 		fail.lockout = true
 		msg = p.T("errors.lockout_not_confirmed")
@@ -289,6 +320,8 @@ func (s *Server) settingsRejected(w http.ResponseWriter, r *http.Request, sess a
 		msg = p.T("settings.minutes_error")
 	case errors.Is(err, errBadVersions):
 		msg = p.T("settings.versions_error")
+	case errors.Is(err, errBadKeepDays):
+		msg = p.T("settings.keep_deleted_error")
 	case errors.As(err, &invalid) && messageExists(invalid.Key):
 		msg = p.T(invalid.Key, invalid.Args...)
 	case errors.As(err, &badAccess) && messageExists(badAccess.Key):

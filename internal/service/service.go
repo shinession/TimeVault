@@ -206,6 +206,9 @@ func (s *Service) AddSource(ctx context.Context, a Actor, req backup.SourceReque
 	if src.MaxVersions != nil {
 		detail["max_versions"] = *src.MaxVersions
 	}
+	if src.KeepDeletedDays != nil {
+		detail["keep_deleted_days"] = *src.KeepDeletedDays
+	}
 	detail["access"] = src.Access.Spec()
 	_ = s.record(ctx, a, audit.ActionSourceCreate, "source", fmt.Sprint(id), &id, audit.ResultOK, detail)
 	return src, nil
@@ -230,12 +233,12 @@ func (s *Service) UpdateSource(ctx context.Context, a Actor, id int64, req backu
 	if err != nil {
 		return catalog.Source{}, err
 	}
-	// While the older versions of the folder are being deleted the limit cannot change: the run that is under way
-	// would go on with the old one.
-	if !sameLimit(cur.MaxVersions, ns.MaxVersions) && s.pruneActive(ctx, id) {
+	// While the older versions of the folder are being deleted its limits cannot change: the run that is under way
+	// would go on with the old ones.
+	if (!sameLimit(cur.MaxVersions, ns.MaxVersions) || !sameLimit(cur.KeepDeletedDays, ns.KeepDeletedDays)) && s.pruneActive(ctx, id) {
 		return catalog.Source{}, ErrPruneRunning
 	}
-	if err := s.checkLowering(ctx, id, cur, ns.MaxVersions, req.ConfirmPrune); err != nil {
+	if err := s.checkLowering(ctx, id, cur, ns.MaxVersions, ns.KeepDeletedDays, req.ConfirmPrune); err != nil {
 		return catalog.Source{}, err
 	}
 	if catalog.RootKey(ns.RootPath) != catalog.RootKey(cur.RootPath) {
@@ -268,7 +271,7 @@ func (s *Service) UpdateSource(ctx context.Context, a Actor, id int64, req backu
 	}
 	src, err := s.cat.UpdateSource(ctx, id, catalog.SourceUpdate{
 		Name: ns.Name, RootPath: ns.RootPath, KeepRoot: req.KeepRoot, Excludes: ns.Excludes, Enabled: enabled, ScheduleMinutes: ns.ScheduleMinutes,
-		DisplayPath: ns.DisplayPath, MaxVersions: ns.MaxVersions, Access: req.Access, Authorize: authorize,
+		DisplayPath: ns.DisplayPath, MaxVersions: ns.MaxVersions, KeepDeletedDays: ns.KeepDeletedDays, Access: req.Access, Authorize: authorize,
 	})
 	if errors.Is(err, catalog.ErrNotFound) {
 		return catalog.Source{}, ErrNotFound
@@ -287,7 +290,7 @@ func (s *Service) UpdateSource(ctx context.Context, a Actor, id int64, req backu
 		_ = s.record(ctx, a, audit.ActionSourceUpdate, "source", fmt.Sprint(id), &id, audit.ResultOK, changes)
 	}
 	// A lower limit takes effect at once, not only with the next backup.
-	if limitLowered(cur.MaxVersions, src.MaxVersions) {
+	if limitLowered(cur.MaxVersions, src.MaxVersions) || limitLowered(cur.KeepDeletedDays, src.KeepDeletedDays) {
 		if has, err := s.cat.HasPoints(ctx, id); err == nil && has {
 			if _, _, err := s.StartPrune(ctx, a, id); err != nil {
 				s.log.Warn("queue the deletion of old versions", "source", id, "error", err)
@@ -323,6 +326,9 @@ func sourceChanges(before, after catalog.Source) map[string]any {
 	if (before.MaxVersions == nil) != (after.MaxVersions == nil) ||
 		(before.MaxVersions != nil && *before.MaxVersions != *after.MaxVersions) {
 		change("max_versions", before.MaxVersions, after.MaxVersions)
+	}
+	if !sameLimit(before.KeepDeletedDays, after.KeepDeletedDays) {
+		change("keep_deleted_days", before.KeepDeletedDays, after.KeepDeletedDays)
 	}
 	if !before.Access.Equal(after.Access) {
 		change("access", before.Access.Spec(), after.Access.Spec())

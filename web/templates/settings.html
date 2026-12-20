@@ -36,6 +36,7 @@
     <div><dt>{{$.T "settings.last_run"}}</dt><dd>{{$.TimeP .LastRunAt}}</dd></div>
     <div><dt>{{$.T "settings.last_took"}}</dt><dd>{{$.DurationMS .LastRunMS}}</dd></div>
     <div><dt>{{$.T "settings.versions"}}</dt><dd>{{if .Versions}}{{$.T "settings.versions_n" .Versions}}{{else}}{{$.T "settings.versions_all"}}{{end}}</dd></div>
+    <div><dt>{{$.T "settings.keep_deleted"}}</dt><dd>{{if .KeepDays}}{{$.T "settings.keep_deleted_n" .KeepDays}}{{else}}{{$.T "settings.keep_deleted_all"}}{{end}}</dd></div>
     <div><dt>{{$.T "backups.excludes"}}</dt><dd>{{if .Excludes}}<code>{{join .Excludes ", "}}</code>{{else}}-{{end}}</dd></div>
   </dl>
 
@@ -87,6 +88,9 @@
         <label class="tv-field tv-field-wide"><span>{{$.T "settings.field_versions"}}</span>
           <input type="number" name="max_versions" value="{{.Form.MaxVersions}}" min="0" max="10000" step="1">
           <small class="tv-muted">{{$.T "settings.versions_hint"}}</small></label>
+        <label class="tv-field tv-field-wide"><span>{{$.T "settings.field_keep_deleted"}}</span>
+          <input type="number" name="keep_deleted_days" value="{{.Form.KeepDeletedDays}}" min="0" max="3650" step="1">
+          <small class="tv-muted">{{$.T "settings.keep_deleted_hint"}}</small></label>
         {{template "accesspicker" (pair $ .Picker)}}
         {{if .NeedsConfirm}}<label class="tv-check tv-field-wide"><input type="checkbox" name="confirm_prune" value="1" required> <span>{{$.T "settings.prune_confirm_label"}}</span></label>{{end}}
         {{if .NeedsLockout}}<label class="tv-check tv-check-danger tv-field-wide"><input type="checkbox" name="confirm_lockout" value="1" required> <span>{{$.T "settings.lockout_confirm_label"}}</span></label>{{end}}
@@ -128,6 +132,9 @@
     <label class="tv-field tv-field-wide"><span>{{$.T "settings.field_versions"}}</span>
       <input type="number" name="max_versions" value="{{.AddForm.MaxVersions}}" min="0" max="10000" step="1">
       <small class="tv-muted">{{$.T "settings.versions_hint"}}</small></label>
+    <label class="tv-field tv-field-wide"><span>{{$.T "settings.field_keep_deleted"}}</span>
+      <input type="number" name="keep_deleted_days" value="{{.AddForm.KeepDeletedDays}}" min="0" max="3650" step="1">
+      <small class="tv-muted">{{$.T "settings.keep_deleted_hint"}}</small></label>
     {{template "accesspicker" (pair $ .AddPicker)}}
     <p class="tv-muted tv-small tv-field-wide">{{$.T "access.new_folder_note"}}</p>
     <div class="tv-form-actions"><button class="tv-btn tv-btn-primary" type="submit">{{$.T "backups.add"}}</button>

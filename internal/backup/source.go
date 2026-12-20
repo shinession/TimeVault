@@ -26,6 +26,9 @@ type SourceRequest struct {
 	DisplayPath string
 	// MaxVersions is the most versions of one file to keep; nil or 0 means unlimited.
 	MaxVersions *int
+	// KeepDeletedDays is how many days the versions of a file are kept after a backup found it deleted; nil or 0
+	// means for good.
+	KeepDeletedDays *int
 	// Access is who may do what with the folder. On a new source nil means nobody but administrators; on an update
 	// nil leaves the grants as they are, and an empty list removes them all.
 	Access *access.List
@@ -37,8 +40,8 @@ type SourceRequest struct {
 	// locked, before anything is written; an error stops the change. It lets the caller check again that the one
 	// who asks may still do it.
 	Authorize func(current access.List) error
-	// ConfirmPrune says that deleting the versions a lower limit makes unnecessary is meant. Without it such an
-	// update is refused (see service.PruneNotConfirmedError).
+	// ConfirmPrune says that deleting what a lower limit of versions or days makes unnecessary is meant. Without it
+	// such an update is refused (see service.PruneNotConfirmedError).
 	ConfirmPrune bool
 }
 
@@ -50,6 +53,13 @@ const (
 
 // MaxVersionsLimit is the largest version limit a source can have; the sources table has the same constraint.
 const MaxVersionsLimit = 10000
+
+// Bounds of SourceRequest.KeepDeletedDays: the most days a deleted file can be kept other than for good (the sources
+// table has the same constraint), and what the form for a new folder proposes.
+const (
+	MaxKeepDeletedDays     = 3650
+	DefaultKeepDeletedDays = 180
+)
 
 // ErrInvalidSource wraps every validation failure of a SourceRequest.
 var ErrInvalidSource = errors.New("invalid source")
@@ -152,6 +162,15 @@ func (e *Engine) prepare(ctx context.Context, req SourceRequest, actor string, c
 			maxVersions = m
 		}
 	}
+	var keepDeleted *int
+	if d := req.KeepDeletedDays; d != nil {
+		if *d < 0 || *d > MaxKeepDeletedDays {
+			return catalog.NewSource{}, invalid("the days that deleted files are kept must be between 1 and %d, or 0 to keep them for good", MaxKeepDeletedDays)
+		}
+		if *d > 0 {
+			keepDeleted = d
+		}
+	}
 	var granted access.List
 	if req.Access != nil {
 		if err := req.Access.Valid(); err != nil {
@@ -159,7 +178,8 @@ func (e *Engine) prepare(ctx context.Context, req SourceRequest, actor string, c
 		}
 		granted = *req.Access
 	}
-	return catalog.NewSource{Name: name, RootPath: root, Excludes: excludes, CreatedBy: actor, ScheduleMinutes: req.ScheduleMinutes, DisplayPath: display, MaxVersions: maxVersions, Access: granted}, nil
+	return catalog.NewSource{Name: name, RootPath: root, Excludes: excludes, CreatedBy: actor, ScheduleMinutes: req.ScheduleMinutes, DisplayPath: display, MaxVersions: maxVersions,
+		KeepDeletedDays: keepDeleted, Access: granted}, nil
 }
 
 // checkRoot validates the folder of a source and returns it cleaned. cur is the

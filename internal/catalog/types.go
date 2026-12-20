@@ -70,6 +70,9 @@ type Source struct {
 	DisplayPath string
 	// MaxVersions is the most versions of one file that are kept; nil means unlimited.
 	MaxVersions *int
+	// KeepDeletedDays is how many days the versions of a file are kept after a backup found it deleted; nil means
+	// for good. It is also nil for a folder of another server whose schema does not have the setting yet.
+	KeepDeletedDays *int
 	// LastRunMS is how long the last backup run took, in milliseconds; nil before the first run.
 	LastRunMS *int64
 	// LastWalkAt is when the last complete scan of the folder started; nil before the first one.

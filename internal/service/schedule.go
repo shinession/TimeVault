@@ -181,6 +181,8 @@ func (s *Service) StartScheduledBackup(ctx context.Context, sourceID int64) (job
 // looks at once and then every tick, and returns when ctx ends. Every backup run, whatever its outcome, restarts the
 // interval of its source, so a source that keeps failing is retried once per interval. Start it once, after the job
 // runner.
+//
+// It also looks once a day, and when it starts, for deleted files that were kept long enough (see queueExpired).
 func (s *Service) RunScheduler(ctx context.Context) {
 	tick := s.schedulerTick
 	if tick <= 0 {
@@ -189,9 +191,16 @@ func (s *Service) RunScheduler(ctx context.Context) {
 	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	lastWarn := map[int64]time.Time{}
+	var nextExpiry time.Time
 	for {
 		s.queueDue(ctx, lastWarn)
 		s.sweepIfPending(ctx)
+		if now := time.Now(); !now.Before(nextExpiry) {
+			nextExpiry = now.Add(expiryEvery)
+			if !s.queueExpired(ctx) {
+				nextExpiry = now.Add(expiryRetry)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
