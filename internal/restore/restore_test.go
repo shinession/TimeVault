@@ -461,6 +461,76 @@ func TestRestoreIsDisabledWithoutARoot(t *testing.T) {
 	}
 }
 
+// A Manager for a folder whose restore root is on another computer plans from the catalog alone: it does not look at the
+// destination, does not ask a repository, and never writes.
+func TestARemoteManagerOnlyPlans(t *testing.T) {
+	e := testenv.New(t)
+	seed(e)
+	p := e.Backup()
+
+	// The content of docs/b.txt is not in this repository; only the computer that restores can find that out.
+	b, err := e.Cat.ResolveAt(ctx, e.Src.ID, p.Seq, "docs/b.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, _ := repository.HashFromBytes(b.SHA256)
+	_ = os.Chmod(e.Repo.ObjectPath(h), 0o666)
+	if err := os.Remove(e.Repo.ObjectPath(h)); err != nil {
+		t.Fatal(err)
+	}
+	// Here the destination already holds a.txt as it was backed up; a plan for another computer must not look at it.
+	remoteRoot := filepath.Join(t.TempDir(), "restores")
+	if err := os.MkdirAll(filepath.Join(remoteRoot, "r1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(remoteRoot, "r1", "a.txt"), []byte("alpha"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := restore.New(restore.Config{Catalog: e.Cat, Pool: e.Pool, Root: remoteRoot, Remote: true,
+		TokenKey: []byte("0123456789abcdef0123456789abcdef"), Now: e.Clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.Enabled() || m.Root() != remoteRoot {
+		t.Fatalf("Enabled = %v, Root = %q; want the root as given", m.Enabled(), m.Root())
+	}
+
+	r := req(e, p, "r1", "docs", "a.txt")
+	plan, err := m.Preview(ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.DestDir != filepath.Join(remoteRoot, "r1") {
+		t.Fatalf("DestDir = %q", plan.DestDir)
+	}
+	got := plan.Totals
+	if got.Dirs != 2 || got.Files != 3 || got.Create != 3 || got.Bytes != int64(len("alpha")+len("bravo")+len("charlie")) {
+		t.Fatalf("totals = %+v, want every file created", got)
+	}
+	if got.SkipSame != 0 || got.SkipExists != 0 || got.Overwrite != 0 || got.Rename != 0 {
+		t.Fatalf("totals = %+v: the plan looked at the destination", got)
+	}
+	if got.Missing != 0 || got.Blocked != 0 || len(plan.Problems) != 0 {
+		t.Fatalf("totals = %+v, problems %+v: the plan asked the repository", got, plan.Problems)
+	}
+
+	tok := m.IssueToken(plan, "alice")
+	if _, err := m.Confirm(ctx, r, tok, "alice"); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if _, err := m.Execute(ctx, newJob(t, e), r, nil); err == nil {
+		t.Fatal("Execute of a remote Manager must refuse")
+	}
+	entries, err := os.ReadDir(filepath.Join(remoteRoot, "r1"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "a.txt" {
+		t.Fatalf("destination = %v, %v; want it as it was", entries, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(remoteRoot, "r1", "a.txt")); err != nil || string(data) != "alpha" {
+		t.Fatalf("a.txt = %q, %v; want it untouched", data, err)
+	}
+}
+
 func TestConfirmationTokenBindsUserAndPlan(t *testing.T) {
 	e := testenv.New(t)
 	seed(e)

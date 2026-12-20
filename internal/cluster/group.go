@@ -222,7 +222,7 @@ func (g *Group) beat(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// A register that another server upgraded is used fully from the next report on.
-	if !g.reg.PeerColumns() {
+	if !g.reg.PeerColumns() || !g.reg.ClientColumns() {
 		if err := g.reg.Detect(ctx); err != nil {
 			g.log.Debug("the columns of the register could not be looked at", "error", err)
 		}

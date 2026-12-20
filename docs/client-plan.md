@@ -2,14 +2,16 @@
 
 # The client for people's computers: plan and state of the work
 
-## 1. State on 2026-12-20: paused
+## 1. State on 2026-12-20: continued at a second computer
 
 The work was paused on 2026-12-20 and goes on at another computer, because the security software of the first one ended the programs twice while tests ran (section 6). It starts from version 1.3.0 (commit `1d260ef`).
+
+On the second computer (no Cortex XDR) the whole suite was run on the same day; the results are in section 4. Step 1 of section 5 is done, the test of step 2 for the restore that only plans is written, and step 3, the register of the clients, is built (sections 3.2 and 4).
 
 - **Nothing of the client can be used yet.** There is no client program, no window, no server side for clients and no page for them. The version number is still 1.3.0, and `changelog.md` does not mention the client.
 - **What exists is the ground floor:** storing large files in pieces, snapshots of a volume, and an engine and a restore that no longer depend on a local database and a local repository. Section 4 lists it file by file, with what was tested.
 - **A server behaves as before.** The new parts are switched off unless a caller asks for them, and no database migration was added.
-- When this document was written the changes were in the working folder only: not committed, not pushed.
+- The ground floor is committed and pushed as `0c0a185` on the branch `client-wip`; `main` is still 1.3.0. What the second computer added (the test of the restore that only plans, the register of the clients, this update of the document) is not committed yet.
 
 Everything in sections 2 and 3 is a decision or a plan, not a description of something that runs, unless section 4 says so.
 
@@ -36,11 +38,22 @@ The wish: a client like the one of MailLens. The files of a person's computer ar
 - **Each client has a repository folder of its own.** The sweep deletes what its own schema does not refer to, so two schemas must never share a repository.
 - With an own shared folder or NAS the client writes and reads the content itself; the host keeps the catalog only. The sweep of the content, the deep verification and the restore are then done by the client.
 
-### 3.2 Register (schema `timevault_cluster`), migration `0003_clients.sql`, not written yet
+### 3.2 Register (schema `timevault_cluster`), migration `migrations/cluster/0003_clients.sql` (written, section 4)
 
 - `servers` gets `kind` (`server` or `client`), `host`, `owner`, `owner_name`, `computer`, `machine` (a hash), `storage` (`server` or `folder`), `storage_path`, `used_bytes`.
 - `client_accounts`: the allowed accounts and their limit. `client_tokens`: the SHA-256 of each sign-in, the client, the account, the computer, when it was made and last used.
 - **The row of a client reports read contract 2.** Servers up to 1.3.0 know contract 1 only, show such a row as "version not compatible" and do not read it. With contract 1 they would show the files of the client to every administrator, against decision 1.
+
+As built:
+
+- **The register refuses a client row that a server of 1.3.0 would read:** the check `servers_client_ck` wants contract 2 or higher, a host, an owner and a machine hash (64 hex digits) for every row of kind `client`, and a shared folder exactly when `storage` is `folder`. One computer is one client (unique index on `machine`).
+- **The limit of space is per account, for all of its computers together** (`client_accounts.quota_bytes`, 200 GiB by default, `cluster.DefaultQuota`); what is used is the sum of `used_bytes` of its clients. Taking an account out of `client_accounts` ends its sign-ins (foreign key with cascade) and leaves its clients and their history; taking a client out of `servers` (`timevault-server cluster remove <name>`) ends the sign-ins of that client.
+- **In Go the clients are `PC`** (`internal/cluster/clients.go`), because `Client` is already the caller of the server-to-server API; their schemas are `tv_pc_<name>` too. The functions: `AddPC` (the name from the computer with `PCName`, then `-2` to `-99` when the name or the schema is taken), `PC`, `PCOfMachine`, `PCs`, `PCHeartbeat` (the host reports for a client), `AllowAccount`, `DisallowAccount`, `Account`, `Accounts`, `IssueToken`, `Authenticate` (writes the time of use at most once a minute), `RevokeToken`, `RevokePCTokens`, `TakeOver` (in one transaction: the sign-ins of the old computer end, the client gets the new computer, a new sign-in is made), and `MachineHash`.
+- **`Registry.List` leaves the clients out** once the register has version 3, so the Servers page, the folder lists and the readers of this version do not show or read them. They come back in step 5, with the rules of 3.3. Even without that, a server of this version would show a client row as "version not compatible", because it reads contract 1 only.
+- **A server applies the migration when it starts**, as it does with the other migrations of the register, if its account may change the register; otherwise `timevault-server cluster upgrade`. The migration only adds, so servers of 1.1.0 to 1.3.0 keep working with the register, and still register servers in it.
+- **`host` is not a foreign key**, so that `cluster remove` of a server (also of 1.3.0) is never refused. Removing a host leaves its clients without a host; the host side (step 4) has to deal with that.
+- **Seen from 1.3.0:** until those servers are updated, their Servers page and `cluster list` list each client by its name (made from the name of the computer) as "version not compatible". They do not read its schema.
+- **What a host needs in the register**, besides the grants of a server (runbook): `GRANT SELECT, INSERT ON timevault_cluster.servers`; `GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, restore_display_root, last_seen, api_url, public_key, api, computer, machine, used_bytes) ON timevault_cluster.servers`; `GRANT SELECT, INSERT, UPDATE, DELETE ON timevault_cluster.client_accounts, timevault_cluster.client_tokens`. A test acts with exactly these grants. They do not let a host change the owner, the host or the kind of a row, or delete a row. But `INSERT` cannot be limited to rows of clients without row-level security, as with the other rows of the register (ADR 0019).
 
 ### 3.3 Who sees what
 
@@ -84,14 +97,17 @@ Every test needs PostgreSQL except those of `internal/chunk`, `internal/reposito
 
 | Part | Files | State |
 |---|---|---|
-| Cutting files into pieces by their content (256 KiB to 4 MiB, 1 MiB on average) | `internal/chunk/` (new) | Written. About 2 GB/s on the first computer. All tests passed except the one that pins the borders: its expected value was filled in from that run, and it has **not been run since**. |
+| Cutting files into pieces by their content (256 KiB to 4 MiB, 1 MiB on average) | `internal/chunk/` (new) | Written. About 2 GB/s on the first computer. All tests passed, on the second computer also the one that pins the borders, whose expected value was filled in from a run on the first. |
 | Repository with pieces: files from 8 MiB on are stored as a list and pieces; `Open`, `Stat`, `Check`, `Verify` and `Delete` take both forms; `SweepChunks` removes pieces no list names; `Usage` | `internal/repository/chunks.go`, `chunks_test.go` (new), `repository.go` | Written, tests passed. Only used with `repository.OpenWith(root, Options{Chunked: true})`; the servers use `Open` and store files whole as before. |
-| Engine on interfaces instead of the local stores; a hook for snapshots; cloud files (OneDrive) that a snapshot cannot show are read live; a point read from a snapshot says `vss` | `internal/backup/ports.go` (new), `engine.go`, `scan.go`, `capture.go`, `verify.go`, `retention.go` | Written. The tests that existed passed. The three new tests in `snapshot_test.go` **have never given a result**: both times the programs were ended while they ran. |
+| Engine on interfaces instead of the local stores; a hook for snapshots; cloud files (OneDrive) that a snapshot cannot show are read live; a point read from a snapshot says `vss` | `internal/backup/ports.go` (new), `engine.go`, `scan.go`, `capture.go`, `verify.go`, `retention.go` | Written. The tests that existed passed. The three new tests in `snapshot_test.go` were ended twice on the first computer and **passed on the second** (`TestABackupReadsTheSnapshot`, `TestWhatTheSnapshotCannotShowIsReadLive`, `TestABackupIntoPieces`). They use a folder that stands in for the snapshot, not a real one. |
 | A source lock that is held elsewhere; the consistency of a point set when it is committed | `internal/catalog/points.go`, `types.go` | Written, the tests that existed passed. |
-| Restore on interfaces; a mode that only plans, for a destination on another computer | `internal/restore/restore.go`, `execute.go` | Written, the tests that existed passed. **The new mode has no test yet.** |
+| Restore on interfaces; a mode that only plans, for a destination on another computer | `internal/restore/restore.go`, `execute.go`, `restore_test.go` | Written, the tests that existed passed. The new mode is tested by `TestARemoteManagerOnlyPlans` (passed): the plan does not look at the destination or ask a repository, `Confirm` works, and `Execute` refuses and writes nothing. |
 | Snapshot of a volume through the interface of Windows (`IVssBackupComponents`) | `internal/vss/` (new) | Written. On the first computer a locked file was read from a real snapshot, several times, 1.5 to 6 seconds each. **Not connected to the engine yet.** The tests that make a real snapshot run only with `TIMEVAULT_TEST_VSS=1` (section 6). |
+| The register of the clients: migration of the register version 3, read contract 2, accounts, sign-ins, taking over (section 3.2) | `migrations/cluster/0003_clients.sql`, `internal/cluster/clients.go`, `pcs_test.go` (new), `registry.go`, `group.go` | Written on the second computer, tests passed: the name of a client, a client row is refused with contract 1 and is not read as a server (also as 1.3.0 reads), the space of an account, the sign-ins and their end, taking over, the upgrade of a register of version 2, and a host role with only the grants of 3.2. **Not used yet:** nothing calls these functions until the host (step 4). |
 
-The last run of the packages `backup`, `restore`, `catalog`, `repository` and `service` before `internal/vss` was written passed. **The whole suite (`go test ./...`) has not been run with these changes.**
+The last run of the packages `backup`, `restore`, `catalog`, `repository` and `service` before `internal/vss` was written passed.
+
+**The whole suite on the second computer** (Go 1.27.4, the private PostgreSQL 18 of `dev-db.ps1`, a window without administrator rights, `go vet ./...` clean): `go test ./... -count=1` was run five times. Four times every package passed. Once `TestBackupFinishIsAuditedWithItsDuration` in `internal/service` failed; it passed alone five times and in the four other full runs. Its message was not kept, so the cause is not known; `internal/service` is not changed on this branch. Skipped there: the tests that make symbolic links (no right to make them), the live test of the NTFS index (needs administrator rights), and the two tests of `internal/vss` that make a real snapshot (`TIMEVAULT_TEST_VSS` not set, and they need administrator rights too).
 
 Choices that are in the code and worth knowing:
 
@@ -102,9 +118,9 @@ Choices that are in the code and worth knowing:
 
 ## 5. What comes next
 
-1. On the new computer: run `go test ./internal/chunk ./internal/repository`, then the packages of section 4, then everything. See section 6 first.
-2. A test for the restore that only plans; connect `internal/vss` to `backup.Config.Snapshot`.
-3. The register: migration `0003_clients.sql`, read contract 2, the functions of `internal/cluster`.
+1. ~~On the new computer: run `go test ./internal/chunk ./internal/repository`, then the packages of section 4, then everything.~~ Done on 2026-12-20 (section 4).
+2. ~~A test for the restore that only plans~~ (done); connect `internal/vss` to `backup.Config.Snapshot` (open; a real snapshot needs a window with administrator rights and `TIMEVAULT_TEST_VSS=1`).
+3. ~~The register: migration `0003_clients.sql`, read contract 2, the functions of `internal/cluster`.~~ Done on 2026-12-20 (sections 3.2 and 4).
 4. The host: protocol package, hosted clients, jobs, catalog, content, limit of space, daily maintenance.
 5. The pages: private folders, work on the folders of a client, the list of clients and allowed accounts.
 6. The client: catalog and repository over HTTP, runner, rights, window, update.
@@ -118,6 +134,8 @@ On the first computer **Cortex XDR ended the terminal and everything started fro
 |---|---|---|
 | What was running | `go test ./internal/backup -run 'Snapshot\|Pieces\|ReadLive'` | the same command |
 | What had happened shortly before | several real snapshots by test programs, and three questions for the list of snapshots through PowerShell | nothing of that kind; the tests of real snapshots were switched off already |
+
+On the second computer, which has no Cortex XDR, the same command and the whole suite ran without anything being ended (section 4), so the tests themselves do not stop. That does not tell which rule of Cortex it was.
 
 **The reason is not known.** Nothing about it was in the event log of the computer; the agent or its console would have to say which rule it was. The real snapshots cannot be the only reason, because the second time there were none. Candidates in that command: the test that makes junctions with `mklink` from a test program; test programs that are not signed and are built anew each time; the writing and deleting of many files with random content; the names of the snapshot interface inside a program.
 
@@ -140,14 +158,16 @@ What to do:
 
 # 个人电脑客户端：计划与进展
 
-## 1. 2026-12-20 的状态：已暂停
+## 1. 2026-12-20 的状态：已在第二台电脑上继续
 
 这项工作于 2026-12-20 暂停，将换一台电脑继续，因为第一台电脑的安全软件在运行测试时两次结束了相关程序（见第 6 节）。起点是 1.3.0 版（提交 `1d260ef`）。
+
+同一天在第二台电脑（没有 Cortex XDR）上运行了全部测试，结果见第 4 节。第 5 节的第 1 步已完成，第 2 步中"只做计划的恢复模式"的测试已经写好，第 3 步（客户端的登记表）已建成（见第 3.2 节和第 4 节）。
 
 - **客户端目前完全不能用。** 还没有客户端程序、窗口、服务器端，也没有相应的页面。版本号仍是 1.3.0，`changelog.md` 里也没有提到客户端。
 - **已有的是底层部分：** 大文件分块存储、卷的快照，以及不再依赖本机数据库和本机仓库的备份引擎与恢复功能。第 4 节按文件列出，并说明测试到什么程度。
 - **服务器的行为和以前一样。** 新的部分只有调用方要求时才启用，也没有增加数据库迁移。
-- 写这份文档时，改动只在工作文件夹里：没有提交，也没有推送。
+- 底层部分已作为 `client-wip` 分支上的 `0c0a185` 提交并推送；`main` 仍是 1.3.0。第二台电脑上新增的内容（只做计划的恢复模式的测试、客户端的登记表、本文档的这次更新）尚未提交。
 
 除非第 4 节另有说明，第 2、3 节的内容都是决定或计划，不是已经能运行的功能。
 
@@ -174,11 +194,22 @@ What to do:
 - **每个客户端有自己的仓库文件夹。** 清扫会删除自己的 schema 没有引用的内容，所以两个 schema 绝不能共用一个仓库。
 - 使用自己的共享文件夹或 NAS 时，内容由客户端自己读写，主机只保存目录库。这时内容的清扫、深度校验和恢复都由客户端执行。
 
-### 3.2 登记表（schema `timevault_cluster`），迁移 `0003_clients.sql`，尚未编写
+### 3.2 登记表（schema `timevault_cluster`），迁移 `migrations/cluster/0003_clients.sql`（已编写，见第 4 节）
 
 - `servers` 增加 `kind`（`server` 或 `client`）、`host`、`owner`、`owner_name`、`computer`、`machine`（哈希）、`storage`（`server` 或 `folder`）、`storage_path`、`used_bytes`。
 - `client_accounts`：已开通的账号及其空间上限。`client_tokens`：每个登录凭据的 SHA-256、客户端、账号、电脑，以及创建时间和最后使用时间。
 - **客户端的行报告读取契约 2。** 1.3.0 及更早的服务器只认识契约 1，会把这样的行显示为"版本不兼容"并且不读取它。如果用契约 1，它们会把客户端的文件显示给每个管理员，违反第 1 项决定。
+
+实际建成的情况：
+
+- **登记表拒绝 1.3.0 服务器会去读取的客户端行：** 检查约束 `servers_client_ck` 要求每个 `kind` 为 `client` 的行契约为 2 或更高，有主机、所有者和电脑哈希（64 位十六进制），并且当且仅当 `storage` 为 `folder` 时有共享文件夹。一台电脑只能是一个客户端（`machine` 上的唯一索引）。
+- **空间上限按账号计算，是它所有电脑的合计**（`client_accounts.quota_bytes`，默认 200 GiB，即 `cluster.DefaultQuota`）；已用空间是它各客户端 `used_bytes` 之和。把账号从 `client_accounts` 中移除，会结束它的所有登录（带级联的外键），它的客户端及其历史保留；把客户端从 `servers` 中移除（`timevault-server cluster remove <name>`），会结束该客户端的所有登录。
+- **在 Go 代码中客户端叫 `PC`**（`internal/cluster/clients.go`），因为 `Client` 已经是服务器间 API 的调用方；它们的 schema 也是 `tv_pc_<name>`。函数有：`AddPC`（名称由 `PCName` 根据电脑名生成，名称或 schema 已被占用时依次加 `-2` 到 `-99`）、`PC`、`PCOfMachine`、`PCs`、`PCHeartbeat`（主机替客户端报告）、`AllowAccount`、`DisallowAccount`、`Account`、`Accounts`、`IssueToken`、`Authenticate`（最多每分钟写一次使用时间）、`RevokeToken`、`RevokePCTokens`、`TakeOver`（在一个事务中：旧电脑的登录结束，客户端换成新电脑，并生成新的登录凭据），以及 `MachineHash`。
+- **登记表有第 3 版之后，`Registry.List` 不再返回客户端**，所以这个版本的服务器列表页、文件夹列表和读取器既不显示也不读取它们。它们会在第 5 步按 3.3 的规则重新出现。即使没有这一点，这个版本的服务器也会把客户端的行显示为"版本不兼容"，因为它只读取契约 1。
+- **服务器启动时会应用这个迁移**，和登记表的其他迁移一样，前提是它的账号可以修改登记表；否则运行 `timevault-server cluster upgrade`。这个迁移只做增加，所以 1.1.0 到 1.3.0 的服务器仍能使用这个登记表，也仍能在其中登记服务器。
+- **`host` 不是外键**，这样对某台服务器执行 `cluster remove`（包括 1.3.0 的）永远不会被拒绝。移除一台主机后，它的客户端就没有主机了；主机端（第 4 步）需要处理这种情况。
+- **从 1.3.0 看到的情况：** 在这些服务器更新之前，它们的服务器列表页和 `cluster list` 会按名称（由电脑名生成）把每个客户端列为"版本不兼容"，但不读取它的 schema。
+- **主机在登记表上需要的权限**，在服务器本身的授权（见 runbook）之外还有：`GRANT SELECT, INSERT ON timevault_cluster.servers`；`GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, restore_display_root, last_seen, api_url, public_key, api, computer, machine, used_bytes) ON timevault_cluster.servers`；`GRANT SELECT, INSERT, UPDATE, DELETE ON timevault_cluster.client_accounts, timevault_cluster.client_tokens`。有一个测试正好只用这些权限运行。这些权限不允许主机修改某一行的所有者、主机或类型，也不允许删除行。但和登记表的其他行一样（ADR 0019），没有行级安全时，`INSERT` 无法限定为只能插入客户端的行。
 
 ### 3.3 谁能看到什么
 
@@ -222,14 +253,17 @@ What to do:
 
 | 部分 | 文件 | 状态 |
 |---|---|---|
-| 按内容把文件切成块（256 KiB 到 4 MiB，平均 1 MiB） | `internal/chunk/`（新增） | 已编写。在第一台电脑上约 2 GB/s。除固定切分边界的那个测试外全部通过；该测试的预期值取自那次运行的结果，**之后还没有再运行过**。 |
+| 按内容把文件切成块（256 KiB 到 4 MiB，平均 1 MiB） | `internal/chunk/`（新增） | 已编写。在第一台电脑上约 2 GB/s。全部测试通过；固定切分边界的那个测试的预期值取自第一台电脑上的一次运行，在第二台电脑上也通过了。 |
 | 支持分块的仓库：8 MiB 及以上的文件存为一个清单和若干块；`Open`、`Stat`、`Check`、`Verify`、`Delete` 同时支持两种形式；`SweepChunks` 删除没有清单引用的块；`Usage` | `internal/repository/chunks.go`、`chunks_test.go`（新增）、`repository.go` | 已编写，测试通过。只有使用 `repository.OpenWith(root, Options{Chunked: true})` 时才启用；服务器使用 `Open`，仍像以前一样整个存储文件。 |
-| 引擎改用接口，不再直接依赖本机存储；快照接入点；快照中无法显示的云端文件（OneDrive）改为从实时文件系统读取；从快照读取的恢复点标记为 `vss` | `internal/backup/ports.go`（新增）、`engine.go`、`scan.go`、`capture.go`、`verify.go`、`retention.go` | 已编写。原有的测试通过。`snapshot_test.go` 中的三个新测试**从未得出结果**：两次都是在运行它们时程序被结束。 |
+| 引擎改用接口，不再直接依赖本机存储；快照接入点；快照中无法显示的云端文件（OneDrive）改为从实时文件系统读取；从快照读取的恢复点标记为 `vss` | `internal/backup/ports.go`（新增）、`engine.go`、`scan.go`、`capture.go`、`verify.go`、`retention.go` | 已编写。原有的测试通过。`snapshot_test.go` 中的三个新测试在第一台电脑上两次被结束，**在第二台电脑上通过了**（`TestABackupReadsTheSnapshot`、`TestWhatTheSnapshotCannotShowIsReadLive`、`TestABackupIntoPieces`）。它们用一个文件夹代替快照，不是真实的快照。 |
 | 由别处持有的备份源锁；提交恢复点时设置其一致性 | `internal/catalog/points.go`、`types.go` | 已编写，原有的测试通过。 |
-| 恢复改用接口；只做计划的模式，用于目标在另一台电脑上的情况 | `internal/restore/restore.go`、`execute.go` | 已编写，原有的测试通过。**新模式还没有测试。** |
+| 恢复改用接口；只做计划的模式，用于目标在另一台电脑上的情况 | `internal/restore/restore.go`、`execute.go`、`restore_test.go` | 已编写，原有的测试通过。新模式由 `TestARemoteManagerOnlyPlans` 测试（已通过）：计划既不查看目标位置，也不询问仓库；`Confirm` 正常；`Execute` 拒绝执行，不写入任何内容。 |
 | 通过 Windows 接口（`IVssBackupComponents`）创建卷快照 | `internal/vss/`（新增） | 已编写。在第一台电脑上多次从真实快照中读取了被锁定的文件，每次 1.5 到 6 秒。**尚未接入引擎。** 创建真实快照的测试只有在 `TIMEVAULT_TEST_VSS=1` 时才运行（见第 6 节）。 |
+| 客户端的登记表：登记表第 3 版的迁移、读取契约 2、账号、登录凭据、接管（见第 3.2 节） | `migrations/cluster/0003_clients.sql`、`internal/cluster/clients.go`、`pcs_test.go`（新增）、`registry.go`、`group.go` | 在第二台电脑上编写，测试通过：客户端的命名；契约为 1 的客户端行被拒绝，客户端也不会被当作服务器读取（按 1.3.0 的读法也一样）；账号的空间；登录凭据及其失效；接管；第 2 版登记表的升级；以及只有 3.2 所列权限的主机角色。**尚未被使用：** 在主机（第 4 步）之前，没有代码调用这些函数。 |
 
-在编写 `internal/vss` 之前，`backup`、`restore`、`catalog`、`repository` 和 `service` 这几个包的最后一次测试是通过的。**加入这些改动后，还没有运行过全部测试（`go test ./...`）。**
+在编写 `internal/vss` 之前，`backup`、`restore`、`catalog`、`repository` 和 `service` 这几个包的最后一次测试是通过的。
+
+**第二台电脑上的全部测试**（Go 1.27.4，`dev-db.ps1` 的私有 PostgreSQL 18，没有管理员权限的窗口，`go vet ./...` 没有问题）：`go test ./... -count=1` 运行了五次。四次所有包都通过。有一次 `internal/service` 中的 `TestBackupFinishIsAuditedWithItsDuration` 失败；它单独运行五次都通过，在另外四次全部测试中也通过。当时的错误信息没有保存，所以原因不明；本分支没有修改 `internal/service`。在那里被跳过的有：创建符号链接的测试（没有创建符号链接的权限）、NTFS 索引的实时测试（需要管理员权限），以及 `internal/vss` 中创建真实快照的两个测试（没有设置 `TIMEVAULT_TEST_VSS`，而且同样需要管理员权限）。
 
 代码中已经作出、值得了解的选择：
 
@@ -240,9 +274,9 @@ What to do:
 
 ## 5. 接下来的步骤
 
-1. 在新电脑上：先运行 `go test ./internal/chunk ./internal/repository`，再运行第 4 节涉及的包，最后运行全部测试。运行之前先看第 6 节。
-2. 为只做计划的恢复模式补充测试；把 `internal/vss` 接入 `backup.Config.Snapshot`。
-3. 登记表：迁移 `0003_clients.sql`、读取契约 2、`internal/cluster` 中的函数。
+1. ~~在新电脑上：先运行 `go test ./internal/chunk ./internal/repository`，再运行第 4 节涉及的包，最后运行全部测试。~~ 已于 2026-12-20 完成（见第 4 节）。
+2. ~~为只做计划的恢复模式补充测试~~（已完成）；把 `internal/vss` 接入 `backup.Config.Snapshot`（未完成；真实快照需要有管理员权限的窗口和 `TIMEVAULT_TEST_VSS=1`）。
+3. ~~登记表：迁移 `0003_clients.sql`、读取契约 2、`internal/cluster` 中的函数。~~ 已于 2026-12-20 完成（见第 3.2 节和第 4 节）。
 4. 主机：协议包、托管的客户端、任务、目录库、内容、空间上限、每日维护。
 5. 页面：私有文件夹、处理客户端的文件夹、客户端列表和已开通账号列表。
 6. 客户端：通过 HTTP 访问的目录库和仓库、运行器、权限、窗口、更新。
@@ -256,6 +290,8 @@ What to do:
 |---|---|---|
 | 当时正在运行 | `go test ./internal/backup -run 'Snapshot\|Pieces\|ReadLive'` | 同一条命令 |
 | 之前不久发生过 | 测试程序创建了几次真实快照，并通过 PowerShell 查询了三次快照列表 | 没有这类操作；创建真实快照的测试当时已经关闭 |
+
+在没有 Cortex XDR 的第二台电脑上，同一条命令和全部测试都运行完毕，没有被结束（见第 4 节），所以测试本身不会中途停止。但这并不能说明 Cortex 触发的是哪条规则。
 
 **原因尚不清楚。** 电脑的事件日志里没有相关记录；要知道是哪条规则，需要查看该软件本身或它的控制台。真实快照不可能是唯一的原因，因为第二次并没有创建快照。这条命令中可能的原因有：由测试程序用 `mklink` 创建联接的那个测试；没有签名、每次重新编译的测试程序；写入并删除大量随机内容的文件；程序中含有快照接口的名称。
 

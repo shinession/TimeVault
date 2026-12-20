@@ -24,7 +24,7 @@ const (
 	// Contract is the number of the read contract this program speaks: what the schema of a server offers to the other
 	// servers. Within a contract the migrations only add (columns, tables), so servers that update themselves one after
 	// another do not break each other's pages; a change that cannot be additive raises the number. A server reads only the
-	// servers that report the number it knows.
+	// servers that report the number it knows. The rows of clients report PCContract instead.
 	Contract = 1
 	// OnlineWithin is how long after its last report a server counts as online. Its history is read either way.
 	OnlineWithin = 2 * time.Minute
@@ -91,6 +91,9 @@ type Registry struct {
 	// register is read and written with the columns of version 1, so that a register that has not been upgraded yet keeps
 	// working for every version.
 	peer atomic.Bool
+	// clients says that the register has the columns and tables of version 3 (the clients on people's computers). From then
+	// on List leaves the rows of clients out, and the functions of the clients work.
+	clients atomic.Bool
 }
 
 // NewRegistry returns the register in schema; an empty schema is db.RegistrySchema, which is what every installation uses
@@ -151,21 +154,27 @@ func migrateRegister(ctx context.Context, url, schema string) ([]string, error) 
 	return db.Migrate(ctx, pool, migrations.ClusterFS)
 }
 
-// Detect looks whether the register has the columns of version 2, and reads and writes them from then on. It is called when
-// the register is opened and before each report, so that a register that another server upgrades is used fully soon after.
+// Detect looks whether the register has the columns of version 2 and of version 3, and uses them from then on. It is called
+// when the register is opened and before each report, so that a register that another server upgrades is used fully soon
+// after.
 func (r *Registry) Detect(ctx context.Context) error {
-	var ok bool
-	err := r.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
-		WHERE table_schema = $1 AND table_name = 'servers' AND column_name = 'api')`, r.schema).Scan(&ok)
+	var peer, clients bool
+	err := r.pool.QueryRow(ctx, `SELECT coalesce(bool_or(column_name = 'api'), false), coalesce(bool_or(column_name = 'kind'), false)
+		FROM information_schema.columns
+		WHERE table_schema = $1 AND table_name = 'servers' AND column_name IN ('api', 'kind')`, r.schema).Scan(&peer, &clients)
 	if err != nil {
 		return fmt.Errorf("cluster: look at the columns of the register: %w", err)
 	}
-	r.peer.Store(ok)
+	r.peer.Store(peer)
+	r.clients.Store(clients)
 	return nil
 }
 
 // PeerColumns says whether the register is read with the columns of version 2.
 func (r *Registry) PeerColumns() bool { return r.peer.Load() }
+
+// ClientColumns says whether the register has the clients of version 3.
+func (r *Registry) ClientColumns() bool { return r.clients.Load() }
 
 // Exists tells whether the register has been installed.
 func (r *Registry) Exists(ctx context.Context) (bool, error) {
@@ -186,26 +195,44 @@ const (
 	noPeerColumns = `, ''::text, ''::text, 0`
 )
 
-func scanServer(row pgx.Row) (Server, error) {
-	var s Server
-	var ago *float64
-	if err := row.Scan(&s.Name, &s.Schema, &s.Version, &s.Contract, &s.RepositoryID, &s.RepositoryRoot, &s.RestoreRoot,
-		&s.RestoreDisplayRoot, &s.RegisteredAt, &s.RegisteredBy, &s.LastSeen, &ago, &s.APIURL, &s.PublicKey, &s.API); err != nil {
-		return Server{}, err
+// selectServer is the list of columns of a Server, for the version of the register that Detect found.
+func (r *Registry) selectServer() string {
+	if r.peer.Load() {
+		return serverColumns + peerColumns
 	}
+	return serverColumns + noPeerColumns
+}
+
+// serverFields are the destinations of the columns of selectServer; ago receives how long ago the server last reported.
+func serverFields(s *Server, ago **float64) []any {
+	return []any{&s.Name, &s.Schema, &s.Version, &s.Contract, &s.RepositoryID, &s.RepositoryRoot, &s.RestoreRoot,
+		&s.RestoreDisplayRoot, &s.RegisteredAt, &s.RegisteredBy, &s.LastSeen, ago, &s.APIURL, &s.PublicKey, &s.API}
+}
+
+func (s *Server) setSeenAgo(ago *float64) {
 	if ago != nil {
 		s.SeenAgo = time.Duration(*ago * float64(time.Second))
 	}
+}
+
+func scanServer(row pgx.Row) (Server, error) {
+	var s Server
+	var ago *float64
+	if err := row.Scan(serverFields(&s, &ago)...); err != nil {
+		return Server{}, err
+	}
+	s.setSeenAgo(ago)
 	return s, nil
 }
 
-// List returns the servers of the register, by name.
+// List returns the servers of the register, by name. The clients on people's computers (version 3) are not among them:
+// their folders are private, and the pages of this version do not show them (see Clients).
 func (r *Registry) List(ctx context.Context) ([]Server, error) {
-	cols := noPeerColumns
-	if r.peer.Load() {
-		cols = peerColumns
+	where := ``
+	if r.clients.Load() {
+		where = ` WHERE kind = 'server'`
 	}
-	rows, err := r.pool.Query(ctx, `SELECT `+serverColumns+cols+` FROM `+r.table()+` ORDER BY name`)
+	rows, err := r.pool.Query(ctx, `SELECT `+r.selectServer()+` FROM `+r.table()+where+` ORDER BY name`)
 	if err != nil {
 		return nil, fmt.Errorf("cluster: list the servers: %w", err)
 	}
