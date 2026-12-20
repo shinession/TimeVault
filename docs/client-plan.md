@@ -6,12 +6,12 @@
 
 The work was paused on 2026-12-20 and goes on at another computer, because the security software of the first one ended the programs twice while tests ran (section 6). It starts from version 1.3.0 (commit `1d260ef`).
 
-On the second computer (no Cortex XDR) the whole suite was run on the same day; the results are in section 4. Step 1 of section 5 is done, the test of step 2 for the restore that only plans is written, and step 3, the register of the clients, is built (sections 3.2 and 4).
+On the second computer (no Cortex XDR) the whole suite was run on the same day; the results are in section 4. Step 1 of section 5 is done, the test of step 2 for the restore that only plans is written, step 3, the register of the clients, is built (sections 3.2 and 4), and the first part of step 4: a client can sign in to its host and report that it is there (section 3.4).
 
-- **Nothing of the client can be used yet.** There is no client program, no window, no server side for clients and no page for them. The version number is still 1.3.0, and `changelog.md` does not mention the client.
-- **What exists is the ground floor:** storing large files in pieces, snapshots of a volume, and an engine and a restore that no longer depend on a local database and a local repository. Section 4 lists it file by file, with what was tested.
-- **A server behaves as before.** The new parts are switched off unless a caller asks for them, and no database migration was added.
-- The ground floor is committed and pushed as `0c0a185` on the branch `client-wip`; `main` is still 1.3.0. What the second computer added (the test of the restore that only plans, the register of the clients, this update of the document) is not committed yet.
+- **Nothing of the client can be used yet.** There is no client program, no window and no page for clients, and the host answers only the sign-in and the presence of a client: no folders, no jobs, no content. The version number is still 1.3.0, and `changelog.md` does not mention the client.
+- **What exists is the ground floor:** storing large files in pieces, snapshots of a volume, an engine and a restore that no longer depend on a local database and a local repository, the register of the clients, and the sign-in of a client at its host. Section 4 lists it file by file, with what was tested.
+- **A server behaves as before** unless `TIMEVAULT_CLIENT_ROOT` is set. A server applies the migration of the register version 3 when it starts (section 3.2); the migrations of a server's own schema are unchanged.
+- Committed and pushed on the branch `client-wip`: the ground floor as `0c0a185`, the register of the clients as `dc5329a`; `main` is still 1.3.0. The first part of step 4 is not committed yet.
 
 Everything in sections 2 and 3 is a decision or a plan, not a description of something that runs, unless section 4 says so.
 
@@ -70,6 +70,17 @@ As built:
 - Content: ask what is missing, upload only that. Downloads take `Range`, so a broken restore of a large file goes on where it stopped. More than the limit is refused with `507` (`quota`), too little disk space with `507` (`no_space`).
 - The requests of the client need to be outside the limit of 1 MiB that `Server.Handler` puts on every body, and downloads need a longer write deadline.
 
+As built so far (first part of step 4):
+
+- **A server is a host when `TIMEVAULT_CLIENT_ROOT` is set in `.env`** and it is in the register of the servers. It is a folder, like the repository and the restore folder, so it is in `.env` and not a Site setting; it must not be inside or contain either of them. Each client whose content is on the host gets a repository folder `<TIMEVAULT_CLIENT_ROOT>\<name>` (stored in pieces). Without the register, or with a register the account of the server cannot upgrade, the log says so and the server runs without clients.
+- **The protocol is `internal/clientapi`**, shared by the host and the future client: `POST /api/client/v1/hello`, `signin`, `sync` and `revoke`, JSON in and out, the error as `{"key", "message"}`. A body must be sent as `application/json`, so a web page cannot send one without the browser asking first; the host never answers that question. After the sign-in the client carries its token as `Authorization: Bearer`. The other calls of the list above are not built yet; the limit of 1 MiB is still the one of every request.
+- **`signin`** checks the account and its password like the login page, with the same limits on attempts, and writes the same audit events (`auth.login`, `auth.login_failed`) with `"method": "client"`. The local administrator is refused: it is not a company account. Then `internal/host` decides:
+  - The register knows the computer (by its machine hash): the same client again, with a new sign-in. A computer that is the client of another account is refused (`machine_taken`). A client of another host is refused (`other_host`); moving a client to another host is not part of 1.4.0.
+  - `take_over` names a client of the same account: every folder of that client is switched off in its schema first, then the register gives the client to the new computer and the old sign-in ends (3.6). A name of another account's client, or one that does not exist, is answered the same way (`not_owner`), so that names cannot be tried out.
+  - Otherwise a new client: its row in the register (`AddPC`), its schema `tv_pc_<name>` with the catalog of this version (the same migrations as a server), and its repository folder. All of that is made again when it is missing, at every sign-in.
+- **`sync`** records that the client is there (version, name of the computer, restore folder) and answers the interval (15 seconds) and the limit of space of the account with what its clients use. **`revoke`** ends the sign-in it carries (audit event `auth.logout`).
+- **The host needs the right to make schemas** in the database (`CREATE` on the database) besides the grants of 3.2.
+
 ### 3.5 Jobs
 
 The schema of a client has the same `jobs` table as a server. The host runs `prune`, and `verify` when it has the content. The client runs `backup` and `restore`, and `verify` when the content is in its own folder. Retention (versions per file, days deleted files are kept) runs on the host.
@@ -103,11 +114,12 @@ Every test needs PostgreSQL except those of `internal/chunk`, `internal/reposito
 | A source lock that is held elsewhere; the consistency of a point set when it is committed | `internal/catalog/points.go`, `types.go` | Written, the tests that existed passed. |
 | Restore on interfaces; a mode that only plans, for a destination on another computer | `internal/restore/restore.go`, `execute.go`, `restore_test.go` | Written, the tests that existed passed. The new mode is tested by `TestARemoteManagerOnlyPlans` (passed): the plan does not look at the destination or ask a repository, `Confirm` works, and `Execute` refuses and writes nothing. |
 | Snapshot of a volume through the interface of Windows (`IVssBackupComponents`) | `internal/vss/` (new) | Written. On the first computer a locked file was read from a real snapshot, several times, 1.5 to 6 seconds each. **Not connected to the engine yet.** The tests that make a real snapshot run only with `TIMEVAULT_TEST_VSS=1` (section 6). |
-| The register of the clients: migration of the register version 3, read contract 2, accounts, sign-ins, taking over (section 3.2) | `migrations/cluster/0003_clients.sql`, `internal/cluster/clients.go`, `pcs_test.go` (new), `registry.go`, `group.go` | Written on the second computer, tests passed: the name of a client, a client row is refused with contract 1 and is not read as a server (also as 1.3.0 reads), the space of an account, the sign-ins and their end, taking over, the upgrade of a register of version 2, and a host role with only the grants of 3.2. **Not used yet:** nothing calls these functions until the host (step 4). |
+| The register of the clients: migration of the register version 3, read contract 2, accounts, sign-ins, taking over (section 3.2) | `migrations/cluster/0003_clients.sql`, `internal/cluster/clients.go`, `pcs_test.go` (new), `registry.go`, `group.go` | Written on the second computer, tests passed: the name of a client, a client row is refused with contract 1 and is not read as a server (also as 1.3.0 reads), the space of an account, the sign-ins and their end, taking over, the upgrade of a register of version 2, and a host role with only the grants of 3.2. Used by the host since the first part of step 4. |
+| The host, first part: the protocol, the sign-in and the presence of a client (section 3.4) | `internal/clientapi/` (new), `internal/host/` (new), `internal/server/client_api.go` (new), `server.go`, `internal/config/config.go` (`TIMEVAULT_CLIENT_ROOT`), `cmd/timevault-server/main.go`, `configs/timevault.example.env` | Written on the second computer, tests passed: a new client gets its row, its schema with the catalog and its repository folder; the same computer again; another account on it; a take-over switches the folders off and ends the old sign-in; a client of another host; `sync` and `revoke`; and over HTTP the refusals (wrong password, an account that is not allowed, the local administrator, a bad body, `text/plain`), the audit events, and a server without clients. **Not tried with the real program**: there is no client program yet. |
 
 The last run of the packages `backup`, `restore`, `catalog`, `repository` and `service` before `internal/vss` was written passed.
 
-**The whole suite on the second computer** (Go 1.27.4, the private PostgreSQL 18 of `dev-db.ps1`, a window without administrator rights, `go vet ./...` clean): `go test ./... -count=1` was run five times. Four times every package passed. Once `TestBackupFinishIsAuditedWithItsDuration` in `internal/service` failed; it passed alone five times and in the four other full runs. Its message was not kept, so the cause is not known; `internal/service` is not changed on this branch. Skipped there: the tests that make symbolic links (no right to make them), the live test of the NTFS index (needs administrator rights), and the two tests of `internal/vss` that make a real snapshot (`TIMEVAULT_TEST_VSS` not set, and they need administrator rights too).
+**The whole suite on the second computer** (Go 1.27.4, the private PostgreSQL 18 of `dev-db.ps1`, a window without administrator rights, `go vet ./...` clean): `go test ./... -count=1` was run five times. Four times every package passed. Once `TestBackupFinishIsAuditedWithItsDuration` in `internal/service` failed; it passed alone five times and in the four other full runs. It failed once more in a later full run, and that time its message showed the cause: a backup of a folder that is gone fails at once, and on Windows the clock of Go can move in steps of up to about 16 ms, so the backup measured a duration of zero, which the audit trail takes for "not timed". It was there before this branch. Fixed in `internal/service/service.go`: `recordTimed` records at least 1 ms for a timed operation, and `record` (events without a duration) no longer goes through it. The test then passed 20 times in a row. Skipped there: the tests that make symbolic links (no right to make them), the live test of the NTFS index (needs administrator rights), and the two tests of `internal/vss` that make a real snapshot (`TIMEVAULT_TEST_VSS` not set, and they need administrator rights too).
 
 Choices that are in the code and worth knowing:
 
@@ -121,7 +133,7 @@ Choices that are in the code and worth knowing:
 1. ~~On the new computer: run `go test ./internal/chunk ./internal/repository`, then the packages of section 4, then everything.~~ Done on 2026-12-20 (section 4).
 2. ~~A test for the restore that only plans~~ (done); connect `internal/vss` to `backup.Config.Snapshot` (open; a real snapshot needs a window with administrator rights and `TIMEVAULT_TEST_VSS=1`).
 3. ~~The register: migration `0003_clients.sql`, read contract 2, the functions of `internal/cluster`.~~ Done on 2026-12-20 (sections 3.2 and 4).
-4. The host: protocol package, hosted clients, jobs, catalog, content, limit of space, daily maintenance.
+4. The host: protocol package, hosted clients, jobs, catalog, content, limit of space, daily maintenance. **Started:** the protocol package, the sign-in, the presence and the schema and repository folder of a client are built (3.4). Next: `setup` and `sources` (the folders of a client and its own shared folder), the jobs (`jobs/start`, `claim`, `report`, `finish`, the source lock and the gate of the sweep on the host, the 2-minute limit), the catalog over HTTP, the content (missing, upload, download with `Range`, the limit of space with `507`, outside the limit of 1 MiB), `sso/start` and `sso/poll`, the `service.Service` of each client on the host, and the daily maintenance.
 5. The pages: private folders, work on the folders of a client, the list of clients and allowed accounts.
 6. The client: catalog and repository over HTTP, runner, rights, window, update.
 7. Run the real programs against a scratch database; the documents (decision records 0021 for the client and 0022 for the pieces, `api.md`, `architecture.md`, `runbook.md`, `security.md`, `changelog.md`); version 1.4.0. Then 1.5.0.
@@ -162,12 +174,12 @@ What to do:
 
 这项工作于 2026-12-20 暂停，将换一台电脑继续，因为第一台电脑的安全软件在运行测试时两次结束了相关程序（见第 6 节）。起点是 1.3.0 版（提交 `1d260ef`）。
 
-同一天在第二台电脑（没有 Cortex XDR）上运行了全部测试，结果见第 4 节。第 5 节的第 1 步已完成，第 2 步中"只做计划的恢复模式"的测试已经写好，第 3 步（客户端的登记表）已建成（见第 3.2 节和第 4 节）。
+同一天在第二台电脑（没有 Cortex XDR）上运行了全部测试，结果见第 4 节。第 5 节的第 1 步已完成，第 2 步中"只做计划的恢复模式"的测试已经写好，第 3 步（客户端的登记表）已建成（见第 3.2 节和第 4 节），第 4 步的第一部分也已完成：客户端可以登录到它的主机并报告自己在线（见第 3.4 节）。
 
-- **客户端目前完全不能用。** 还没有客户端程序、窗口、服务器端，也没有相应的页面。版本号仍是 1.3.0，`changelog.md` 里也没有提到客户端。
-- **已有的是底层部分：** 大文件分块存储、卷的快照，以及不再依赖本机数据库和本机仓库的备份引擎与恢复功能。第 4 节按文件列出，并说明测试到什么程度。
-- **服务器的行为和以前一样。** 新的部分只有调用方要求时才启用，也没有增加数据库迁移。
-- 底层部分已作为 `client-wip` 分支上的 `0c0a185` 提交并推送；`main` 仍是 1.3.0。第二台电脑上新增的内容（只做计划的恢复模式的测试、客户端的登记表、本文档的这次更新）尚未提交。
+- **客户端目前完全不能用。** 还没有客户端程序、窗口，也没有客户端的页面；主机只处理客户端的登录和在线报告，没有文件夹、任务和内容。版本号仍是 1.3.0，`changelog.md` 里也没有提到客户端。
+- **已有的是底层部分：** 大文件分块存储、卷的快照、不再依赖本机数据库和本机仓库的备份引擎与恢复功能、客户端的登记表，以及客户端在主机上的登录。第 4 节按文件列出，并说明测试到什么程度。
+- **只要没有设置 `TIMEVAULT_CLIENT_ROOT`，服务器的行为就和以前一样。** 服务器启动时会应用登记表第 3 版的迁移（见第 3.2 节）；服务器自身 schema 的迁移没有变化。
+- 已在 `client-wip` 分支上提交并推送：底层部分为 `0c0a185`，客户端的登记表为 `dc5329a`；`main` 仍是 1.3.0。第 4 步的第一部分尚未提交。
 
 除非第 4 节另有说明，第 2、3 节的内容都是决定或计划，不是已经能运行的功能。
 
@@ -226,6 +238,17 @@ What to do:
 - 内容：先询问缺少什么，只上传缺少的部分。下载支持 `Range`，所以大文件的恢复中断后可以从断点继续。超过上限时返回 `507`（`quota`），磁盘空间不足时返回 `507`（`no_space`）。
 - 客户端的请求不能受 `Server.Handler` 对每个请求体 1 MiB 的限制，下载也需要更长的写入期限。
 
+目前实际建成的部分（第 4 步的第一部分）：
+
+- **在 `.env` 中设置了 `TIMEVAULT_CLIENT_ROOT`、并且在服务器登记表中的服务器就是主机。** 它和仓库、恢复文件夹一样是一个文件夹，所以放在 `.env` 里，而不是站点设置；它不得位于这两者之内，也不得包含它们。内容放在主机上的每个客户端都会得到仓库文件夹 `<TIMEVAULT_CLIENT_ROOT>\<name>`（分块存储）。没有登记表，或者服务器的账号无法升级登记表时，日志会说明，服务器在没有客户端的情况下运行。
+- **协议是 `internal/clientapi`**，由主机和将来的客户端共用：`POST /api/client/v1/hello`、`signin`、`sync` 和 `revoke`，输入输出都是 JSON，错误为 `{"key", "message"}`。请求体必须以 `application/json` 发送，所以网页在浏览器没有先询问的情况下无法发送；而主机从不回答这种询问。登录之后，客户端以 `Authorization: Bearer` 携带它的凭据。上面列表中的其他调用还没有建成；1 MiB 的限制目前仍和其他请求一样。
+- **`signin`** 像登录页一样检查账号和密码，适用同样的尝试次数限制，并写入同样的审计事件（`auth.login`、`auth.login_failed`），带有 `"method": "client"`。本机管理员会被拒绝：它不是公司账号。之后由 `internal/host` 决定：
+  - 登记表认识这台电脑（按电脑哈希）：还是同一个客户端，生成新的登录凭据。这台电脑已是另一个账号的客户端时拒绝（`machine_taken`）。另一台主机的客户端会被拒绝（`other_host`）；把客户端移到另一台主机不在 1.4.0 的范围内。
+  - `take_over` 指定同一账号的某个客户端：先在它的 schema 中停用它的全部文件夹，然后登记表把这个客户端交给新电脑，旧的登录随之失效（见 3.6）。指定的是另一个账号的客户端或不存在的客户端时，回答完全相同（`not_owner`），这样就无法试探客户端的名称。
+  - 否则就是新客户端：它在登记表中的行（`AddPC`）、它的 schema `tv_pc_<name>`（其中是这个版本的目录库，迁移和服务器相同），以及它的仓库文件夹。这些在每次登录时如果缺失都会重新创建。
+- **`sync`** 记录客户端在线（版本、电脑名、恢复文件夹），并返回间隔（15 秒）以及账号的空间上限和它各客户端已用的空间。**`revoke`** 结束它所携带的登录凭据（审计事件 `auth.logout`）。
+- **主机需要在数据库中创建 schema 的权限**（数据库上的 `CREATE`），以及 3.2 所列的权限。
+
 ### 3.5 任务
 
 客户端的 schema 有与服务器相同的 `jobs` 表。主机执行 `prune`，内容在主机上时也执行 `verify`。客户端执行 `backup` 和 `restore`，内容在自己的文件夹时也执行 `verify`。保留规则（每个文件的版本数、已删除文件保留的天数）在主机上执行。
@@ -259,11 +282,12 @@ What to do:
 | 由别处持有的备份源锁；提交恢复点时设置其一致性 | `internal/catalog/points.go`、`types.go` | 已编写，原有的测试通过。 |
 | 恢复改用接口；只做计划的模式，用于目标在另一台电脑上的情况 | `internal/restore/restore.go`、`execute.go`、`restore_test.go` | 已编写，原有的测试通过。新模式由 `TestARemoteManagerOnlyPlans` 测试（已通过）：计划既不查看目标位置，也不询问仓库；`Confirm` 正常；`Execute` 拒绝执行，不写入任何内容。 |
 | 通过 Windows 接口（`IVssBackupComponents`）创建卷快照 | `internal/vss/`（新增） | 已编写。在第一台电脑上多次从真实快照中读取了被锁定的文件，每次 1.5 到 6 秒。**尚未接入引擎。** 创建真实快照的测试只有在 `TIMEVAULT_TEST_VSS=1` 时才运行（见第 6 节）。 |
-| 客户端的登记表：登记表第 3 版的迁移、读取契约 2、账号、登录凭据、接管（见第 3.2 节） | `migrations/cluster/0003_clients.sql`、`internal/cluster/clients.go`、`pcs_test.go`（新增）、`registry.go`、`group.go` | 在第二台电脑上编写，测试通过：客户端的命名；契约为 1 的客户端行被拒绝，客户端也不会被当作服务器读取（按 1.3.0 的读法也一样）；账号的空间；登录凭据及其失效；接管；第 2 版登记表的升级；以及只有 3.2 所列权限的主机角色。**尚未被使用：** 在主机（第 4 步）之前，没有代码调用这些函数。 |
+| 客户端的登记表：登记表第 3 版的迁移、读取契约 2、账号、登录凭据、接管（见第 3.2 节） | `migrations/cluster/0003_clients.sql`、`internal/cluster/clients.go`、`pcs_test.go`（新增）、`registry.go`、`group.go` | 在第二台电脑上编写，测试通过：客户端的命名；契约为 1 的客户端行被拒绝，客户端也不会被当作服务器读取（按 1.3.0 的读法也一样）；账号的空间；登录凭据及其失效；接管；第 2 版登记表的升级；以及只有 3.2 所列权限的主机角色。从第 4 步的第一部分起由主机使用。 |
+| 主机第一部分：协议、客户端的登录和在线报告（见第 3.4 节） | `internal/clientapi/`（新增）、`internal/host/`（新增）、`internal/server/client_api.go`（新增）、`server.go`、`internal/config/config.go`（`TIMEVAULT_CLIENT_ROOT`）、`cmd/timevault-server/main.go`、`configs/timevault.example.env` | 在第二台电脑上编写，测试通过：新客户端得到它的行、带目录库的 schema 和仓库文件夹；同一台电脑再次登录；另一个账号用这台电脑；接管时停用文件夹并结束旧的登录；另一台主机的客户端；`sync` 和 `revoke`；以及通过 HTTP 的各种拒绝（密码错误、未开通的账号、本机管理员、错误的请求体、`text/plain`）、审计事件，和不保存客户端的服务器。**没有用真实程序试过：** 还没有客户端程序。 |
 
 在编写 `internal/vss` 之前，`backup`、`restore`、`catalog`、`repository` 和 `service` 这几个包的最后一次测试是通过的。
 
-**第二台电脑上的全部测试**（Go 1.27.4，`dev-db.ps1` 的私有 PostgreSQL 18，没有管理员权限的窗口，`go vet ./...` 没有问题）：`go test ./... -count=1` 运行了五次。四次所有包都通过。有一次 `internal/service` 中的 `TestBackupFinishIsAuditedWithItsDuration` 失败；它单独运行五次都通过，在另外四次全部测试中也通过。当时的错误信息没有保存，所以原因不明；本分支没有修改 `internal/service`。在那里被跳过的有：创建符号链接的测试（没有创建符号链接的权限）、NTFS 索引的实时测试（需要管理员权限），以及 `internal/vss` 中创建真实快照的两个测试（没有设置 `TIMEVAULT_TEST_VSS`，而且同样需要管理员权限）。
+**第二台电脑上的全部测试**（Go 1.27.4，`dev-db.ps1` 的私有 PostgreSQL 18，没有管理员权限的窗口，`go vet ./...` 没有问题）：`go test ./... -count=1` 运行了五次。四次所有包都通过。有一次 `internal/service` 中的 `TestBackupFinishIsAuditedWithItsDuration` 失败；它单独运行五次都通过，在另外四次全部测试中也通过。之后的一次全部测试中它又失败了一次，这次的错误信息说明了原因：对已不存在的文件夹的备份会立即失败，而在 Windows 上 Go 的时钟可能以最多约 16 ms 的步长前进，所以这次备份测得的时长为零，审计记录把它当成"没有计时"。这个问题在本分支之前就存在。已在 `internal/service/service.go` 中修复：`recordTimed` 对计时的操作至少记录 1 ms，而 `record`（没有时长的事件）不再经过它。之后该测试连续通过了 20 次。在那里被跳过的有：创建符号链接的测试（没有创建符号链接的权限）、NTFS 索引的实时测试（需要管理员权限），以及 `internal/vss` 中创建真实快照的两个测试（没有设置 `TIMEVAULT_TEST_VSS`，而且同样需要管理员权限）。
 
 代码中已经作出、值得了解的选择：
 
@@ -277,7 +301,7 @@ What to do:
 1. ~~在新电脑上：先运行 `go test ./internal/chunk ./internal/repository`，再运行第 4 节涉及的包，最后运行全部测试。~~ 已于 2026-12-20 完成（见第 4 节）。
 2. ~~为只做计划的恢复模式补充测试~~（已完成）；把 `internal/vss` 接入 `backup.Config.Snapshot`（未完成；真实快照需要有管理员权限的窗口和 `TIMEVAULT_TEST_VSS=1`）。
 3. ~~登记表：迁移 `0003_clients.sql`、读取契约 2、`internal/cluster` 中的函数。~~ 已于 2026-12-20 完成（见第 3.2 节和第 4 节）。
-4. 主机：协议包、托管的客户端、任务、目录库、内容、空间上限、每日维护。
+4. 主机：协议包、托管的客户端、任务、目录库、内容、空间上限、每日维护。**已开始：** 协议包、登录、在线报告，以及客户端的 schema 和仓库文件夹已建成（见 3.4）。接下来：`setup` 和 `sources`（客户端的文件夹和它自己的共享文件夹）、任务（`jobs/start`、`claim`、`report`、`finish`，主机上的备份源锁和清扫闸门，2 分钟的期限）、通过 HTTP 访问的目录库、内容（缺失查询、上传、支持 `Range` 的下载、以 `507` 表示的空间上限、不受 1 MiB 限制）、`sso/start` 和 `sso/poll`、主机上每个客户端的 `service.Service`，以及每日维护。
 5. 页面：私有文件夹、处理客户端的文件夹、客户端列表和已开通账号列表。
 6. 客户端：通过 HTTP 访问的目录库和仓库、运行器、权限、窗口、更新。
 7. 用真实程序对临时数据库运行一遍；文档（决策记录 0021 对应客户端、0022 对应分块，以及 `api.md`、`architecture.md`、`runbook.md`、`security.md`、`changelog.md`）；1.4.0 版。然后是 1.5.0。

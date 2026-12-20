@@ -26,8 +26,10 @@ import (
 	"timevault/internal/auth"
 	"timevault/internal/backup"
 	"timevault/internal/catalog"
+	"timevault/internal/clientapi"
 	"timevault/internal/cluster"
 	"timevault/internal/config"
+	"timevault/internal/host"
 	"timevault/internal/pathutil"
 	"timevault/internal/restore"
 	"timevault/internal/search"
@@ -79,6 +81,9 @@ type Options struct {
 	// Group is this server as a member of a group of servers that share the database: the pages then show the history of
 	// the folders of the other servers too. Nil when this server is on its own, which is how it behaves as it always did.
 	Group *cluster.Group
+	// Host keeps the clients on people's computers and answers their calls (client_api.go); nil when this server keeps
+	// none, and then every call but hello is answered with not_a_host.
+	Host *host.Host
 }
 
 // Server serves the web UI and the JSON API.
@@ -222,6 +227,8 @@ func (s *Server) routes() {
 	s.apiRoutes()
 	// The server-to-server API: the other servers of the group call it, signed with their key; no session, no CSRF token.
 	m.HandleFunc("POST "+cluster.PeerPath+"{op}", s.handlePeer)
+	// The calls of the clients on people's computers: JSON with a sign-in of their own as a bearer token (client_api.go).
+	m.HandleFunc("POST "+clientapi.Path+"{op}", s.handleClientAPI)
 }
 
 // --- Middleware ----------------------------------------------------------------

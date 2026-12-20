@@ -39,6 +39,10 @@ type Config struct {
 
 	RepositoryPath string
 	RestoreRoot    string
+	// ClientRoot is the folder below which each client on a person's computer whose content is on this server has a
+	// repository folder of its own (TIMEVAULT_CLIENT_ROOT). Empty means this server keeps no clients; set, it keeps them
+	// when it is in the register of the servers (docs/client-plan.md).
+	ClientRoot string
 
 	// ServerHost is the name of this server as users type it in \\server\share paths. The monitored folders live on
 	// this server only, so display paths must use it. Empty means any host is accepted.
@@ -155,6 +159,7 @@ func Load(lookup Lookup) (Config, error) {
 		AutoMigrate:        l.boolean("TIMEVAULT_AUTO_MIGRATE", false),
 		RepositoryPath:     l.str("TIMEVAULT_REPOSITORY_PATH", ""),
 		RestoreRoot:        l.str("TIMEVAULT_RESTORE_ROOT", ""),
+		ClientRoot:         l.str("TIMEVAULT_CLIENT_ROOT", ""),
 		ServerHost:         l.str("TIMEVAULT_SERVER_HOST", ""),
 		RestoreDisplayRoot: l.str("TIMEVAULT_RESTORE_DISPLAY_ROOT", ""),
 		AuthDisabled:       l.boolean("TIMEVAULT_AUTH_DISABLED", false),
@@ -298,6 +303,17 @@ func (c Config) ValidateBootstrap() error {
 	if c.RepositoryPath != "" && c.RestoreRoot != "" {
 		if err := checkApart(c.RepositoryPath, c.RestoreRoot); err != nil {
 			errs = append(errs, fmt.Errorf("TIMEVAULT_RESTORE_ROOT: %w", err))
+		}
+	}
+	// The folder of the clients holds a repository for each client, which its own sweep cleans: it must not share a
+	// folder with the repository of this server or with its restores.
+	if c.ClientRoot != "" {
+		for _, other := range []struct{ name, path string }{
+			{"repository (TIMEVAULT_REPOSITORY_PATH)", c.RepositoryPath}, {"restore folder (TIMEVAULT_RESTORE_ROOT)", c.RestoreRoot},
+		} {
+			if other.path != "" && pathutil.Overlaps(pathutil.RealOrClean(c.ClientRoot), pathutil.RealOrClean(other.path)) {
+				errs = append(errs, fmt.Errorf("TIMEVAULT_CLIENT_ROOT: must not be inside or contain the %s", other.name))
+			}
 		}
 	}
 	return errors.Join(errs...)

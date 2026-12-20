@@ -1,0 +1,231 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"timevault/internal/audit"
+	"timevault/internal/clientapi"
+	"timevault/internal/cluster"
+	"timevault/internal/config"
+	"timevault/internal/db"
+	"timevault/internal/db/dbtest"
+	"timevault/internal/host"
+	"timevault/internal/server"
+	"timevault/internal/service"
+)
+
+// hostHarness is the server under test as the host of the clients: it is "alpha" in a register of a schema of its own, it
+// keeps its clients below a folder of the test, and the account userID may use a client.
+type hostHarness struct {
+	*harness
+	reg *cluster.Registry
+	tag string
+}
+
+func newHostHarness(t *testing.T) *hostHarness {
+	t.Helper()
+	dbURL := os.Getenv(dbtest.EnvURL)
+	if dbURL == "" {
+		t.Skipf("%s is not set; skipping PostgreSQL integration test", dbtest.EnvURL)
+	}
+	ctx := context.Background()
+	b := make([]byte, 5)
+	_, _ = rand.Read(b)
+	regSchema := "tvtest_reg_" + hex.EncodeToString(b)
+	if _, err := cluster.Install(ctx, dbURL, regSchema); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := db.Connect(ctx, dbURL, db.Options{MaxConns: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hh := &hostHarness{reg: cluster.NewRegistry(admin, regSchema), tag: hex.EncodeToString(b[:4])}
+	t.Cleanup(func() {
+		// The schemas of the clients are in the one database: drop the ones this test made.
+		if pcs, err := hh.reg.PCs(context.Background(), ""); err == nil {
+			for _, pc := range pcs {
+				_, _ = admin.Exec(context.Background(), `DROP SCHEMA IF EXISTS `+pgx.Identifier{pc.Schema}.Sanitize()+` CASCADE`)
+			}
+		}
+		_, _ = admin.Exec(context.Background(), `DROP SCHEMA `+regSchema+` CASCADE`)
+		admin.Close()
+	})
+
+	var members *cluster.Group
+	var keeper *host.Host
+	tune := func(cfg *service.Config, _ *config.Deployment) {
+		schema, err := db.CurrentSchema(ctx, cfg.Pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := hh.reg.Register(ctx, "alpha", schema, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if members, err = cluster.Open(ctx, cluster.Options{Pool: cfg.Pool, URL: dbURL, Registry: regSchema}); err != nil || members == nil {
+			t.Fatalf("Open = %v, %v", members, err)
+		}
+		t.Cleanup(members.Close)
+		if keeper, err = host.New(host.Options{Registry: members.Registry(), Name: members.Name(), URL: dbURL, Root: filepath.Join(t.TempDir(), "clients")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hh.harness = newHarnessOpts(t, tune, func(o *server.Options) { o.Group, o.Host = members, keeper })
+	if err := hh.reg.Detect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hh.reg.AllowAccount(ctx, userID, "Alice Wong", 0, "test"); err != nil {
+		t.Fatal(err)
+	}
+	return hh
+}
+
+// call makes a call of the protocol of the clients as the client program makes it, and decodes the answer into out.
+func (h *harness) call(op string, body any, token string, out any) int {
+	h.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, h.srv.URL+clientapi.Path+op, bytes.NewReader(raw))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			h.t.Fatalf("%s: the answer is not JSON: %v", op, err)
+		}
+	}
+	return resp.StatusCode
+}
+
+func TestAClientSignsInReportsAndSignsOut(t *testing.T) {
+	h := newHostHarness(t)
+	var hello clientapi.HelloAnswer
+	if status := h.call(clientapi.OpHello, struct{}{}, "", &hello); status != http.StatusOK || hello.API != clientapi.Version || hello.Host != "alpha" || !hello.Accepts {
+		t.Fatalf("hello = %d %+v", status, hello)
+	}
+
+	signIn := clientapi.SignInRequest{Login: userID, Password: "alice-secret", Computer: "DESKTOP-" + h.tag,
+		Machine: cluster.MachineHash("machine-" + h.tag), Version: "1.4.0"}
+	refused := []struct {
+		what   string
+		change func(*clientapi.SignInRequest)
+		status int
+		key    string
+	}{
+		{"a wrong password", func(r *clientapi.SignInRequest) { r.Password = "wrong" }, http.StatusUnauthorized, clientapi.ErrInvalidCredentials},
+		{"an account that is not allowed", func(r *clientapi.SignInRequest) { r.Login, r.Password = otherID, "carol-secret" }, http.StatusForbidden, clientapi.ErrNotAllowed},
+		{"the local administrator", func(r *clientapi.SignInRequest) { r.Login, r.Password = "admin", password }, http.StatusForbidden, clientapi.ErrNotAllowed},
+		{"an id of the computer that is not a hash", func(r *clientapi.SignInRequest) { r.Machine = "{1}" }, http.StatusBadRequest, clientapi.ErrInvalidRequest},
+	}
+	for _, c := range refused {
+		req := signIn
+		c.change(&req)
+		var e clientapi.Error
+		if status := h.call(clientapi.OpSignIn, req, "", &e); status != c.status || e.Key != c.key {
+			t.Errorf("a sign-in with %s = %d %+v, want %d %s", c.what, status, e, c.status, c.key)
+		}
+	}
+	var e clientapi.Error
+	if status := h.call(clientapi.OpSignIn, map[string]any{"login": userID, "unknown": 1}, "", &e); status != http.StatusBadRequest || e.Key != clientapi.ErrInvalidRequest {
+		t.Fatalf("a sign-in with a field this version does not know = %d %+v", status, e)
+	}
+
+	var in clientapi.SignInAnswer
+	if status := h.call(clientapi.OpSignIn, signIn, "", &in); status != http.StatusOK || in.Token == "" || in.Client != "desktop-"+h.tag ||
+		in.Host != "alpha" || in.Owner != userID || in.OwnerName != "Alice Wong" || in.TookOver {
+		t.Fatalf("sign-in = %d %+v", status, in)
+	}
+
+	var sync clientapi.SyncAnswer
+	if status := h.call(clientapi.OpSync, clientapi.SyncRequest{Version: "1.4.0", RestoreRoot: `C:\Restores`}, in.Token, &sync); status != http.StatusOK ||
+		sync.Every != clientapi.SyncEvery || sync.QuotaBytes != cluster.DefaultQuota {
+		t.Fatalf("sync = %d %+v", status, sync)
+	}
+	pc, err := h.reg.PC(context.Background(), in.Client)
+	if err != nil || pc.RestoreRoot != `C:\Restores` || pc.State() != cluster.StateOnline {
+		t.Fatalf("the client after a sync = %+v, %v", pc, err)
+	}
+	for what, token := range map[string]string{"no sign-in": "", "a wrong sign-in": in.Token + "x"} {
+		e = clientapi.Error{}
+		if status := h.call(clientapi.OpSync, clientapi.SyncRequest{}, token, &e); status != http.StatusUnauthorized || e.Key != clientapi.ErrUnauthenticated {
+			t.Errorf("a sync with %s = %d %+v", what, status, e)
+		}
+	}
+
+	if status := h.call(clientapi.OpRevoke, struct{}{}, in.Token, nil); status != http.StatusOK {
+		t.Fatalf("revoke = %d", status)
+	}
+	e = clientapi.Error{}
+	if status := h.call(clientapi.OpSync, clientapi.SyncRequest{}, in.Token, &e); status != http.StatusUnauthorized || e.Key != clientapi.ErrUnauthenticated {
+		t.Fatalf("a sync after signing out = %d %+v", status, e)
+	}
+
+	// The audit trail of the host has the sign-in, the sign-out and the refused sign-ins of clients.
+	counts := map[string]int{}
+	rows, err := h.env.Pool.Query(context.Background(), `SELECT action, count(*) FROM audit_events WHERE detail->>'method' = 'client' GROUP BY action`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var action string
+		var n int
+		if err := rows.Scan(&action, &n); err != nil {
+			t.Fatal(err)
+		}
+		counts[action] = n
+	}
+	if counts[audit.ActionLogin] != 1 || counts[audit.ActionLogout] != 1 || counts[audit.ActionLoginFailed] != 3 {
+		t.Fatalf("audit events of clients = %v; want one sign-in, one sign-out and three refusals", counts)
+	}
+}
+
+func TestTheCallsOfClientsAreJSONOnly(t *testing.T) {
+	h := newHostHarness(t)
+	req, err := http.NewRequest(http.MethodPost, h.srv.URL+clientapi.Path+clientapi.OpSignIn,
+		bytes.NewReader([]byte(`{"login":"`+userID+`","password":"alice-secret"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What a web page can send without asking the browser first.
+	req.Header.Set("Content-Type", "text/plain")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("a call sent as text/plain = %d, want 415", resp.StatusCode)
+	}
+}
+
+func TestAServerThatKeepsNoClientsSaysSo(t *testing.T) {
+	h := newHarness(t)
+	var hello clientapi.HelloAnswer
+	if status := h.call(clientapi.OpHello, struct{}{}, "", &hello); status != http.StatusOK || hello.Accepts || hello.Host != "" {
+		t.Fatalf("hello = %d %+v", status, hello)
+	}
+	var e clientapi.Error
+	if status := h.call(clientapi.OpSignIn, clientapi.SignInRequest{Login: userID, Password: "alice-secret"}, "", &e); status != http.StatusNotFound || e.Key != clientapi.ErrNotAHost {
+		t.Fatalf("a sign-in = %d %+v, want 404 not_a_host", status, e)
+	}
+}

@@ -165,11 +165,18 @@ func (s *Service) RestoreDisplayRoot() string { return s.restoreDisplayRoot }
 func (s *Service) SearchProvider() search.Provider { return s.search }
 
 func (s *Service) record(ctx context.Context, a Actor, action, targetType, targetID string, sourceID *int64, result string, detail map[string]any) error {
-	return s.recordTimed(ctx, a, action, targetType, targetID, sourceID, result, detail, 0)
+	return s.audit.Record(ctx, audit.Event{
+		Actor: a.User, Action: action, TargetType: targetType, TargetID: targetID,
+		SourceID: sourceID, Result: result, RemoteAddr: a.Remote, Detail: detail,
+	})
 }
 
-// recordTimed is record for an operation that ran for took; zero means it has no duration.
+// recordTimed is record for an operation that ran for took.
 func (s *Service) recordTimed(ctx context.Context, a Actor, action, targetType, targetID string, sourceID *int64, result string, detail map[string]any, took time.Duration) error {
+	// A duration of zero means "not timed" to the audit trail. On Windows the clock can move in steps of up to about 16 ms,
+	// so an operation that ends at once (a backup of a folder that is gone) can measure zero; it is still a timed
+	// operation, and the audit trail stores it as 1 ms.
+	took = max(took, time.Nanosecond)
 	return s.audit.Record(ctx, audit.Event{
 		Actor: a.User, Action: action, TargetType: targetType, TargetID: targetID,
 		SourceID: sourceID, Result: result, RemoteAddr: a.Remote, Detail: detail, Duration: took,

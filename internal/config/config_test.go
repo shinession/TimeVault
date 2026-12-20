@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -312,5 +313,35 @@ func TestDisplaySettingsAreDescribedAndLogged(t *testing.T) {
 	}
 	if empty, _ := Load(lookupFrom(nil)); empty.Describe().ServerHost != "" || empty.Describe().RestoreDisplayRoot != "" {
 		t.Error("nothing configured must describe nothing")
+	}
+}
+
+// The folder of the clients holds a repository for each client: it shares no folder with the repository of the server or
+// with its restores.
+func TestTheFolderOfTheClientsIsApartFromTheOtherFolders(t *testing.T) {
+	base := t.TempDir()
+	load := func(clients string) error {
+		c, err := Load(lookupFrom(map[string]string{
+			"TIMEVAULT_DATABASE_URL": "postgres://x", "TIMEVAULT_ADMIN_PASSWORD_HASH": "x",
+			"TIMEVAULT_REPOSITORY_PATH": filepath.Join(base, "repo"), "TIMEVAULT_RESTORE_ROOT": filepath.Join(base, "restores"),
+			"TIMEVAULT_CLIENT_ROOT": clients,
+		}))
+		if err != nil {
+			return err
+		}
+		if c.ClientRoot != clients {
+			t.Fatalf("ClientRoot = %q, want %q", c.ClientRoot, clients)
+		}
+		return c.ValidateBootstrap()
+	}
+	for _, ok := range []string{"", filepath.Join(base, "clients")} {
+		if err := load(ok); err != nil {
+			t.Errorf("TIMEVAULT_CLIENT_ROOT=%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{filepath.Join(base, "repo", "clients"), base, filepath.Join(base, "restores")} {
+		if err := load(bad); err == nil || !strings.Contains(err.Error(), "TIMEVAULT_CLIENT_ROOT") {
+			t.Errorf("TIMEVAULT_CLIENT_ROOT=%q = %v, want it refused", bad, err)
+		}
 	}
 }

@@ -37,6 +37,7 @@ import (
 	"timevault/internal/cluster"
 	"timevault/internal/config"
 	"timevault/internal/db"
+	"timevault/internal/host"
 	"timevault/internal/jobs"
 	"timevault/internal/ntfsindex"
 	"timevault/internal/platform"
@@ -646,6 +647,23 @@ func runServe(exe string, again *restart) error {
 		}
 	}
 
+	// A server with a folder for the clients (TIMEVAULT_CLIENT_ROOT) keeps the clients on people's computers, when it is in
+	// the register: the register is where they are. What is missing is told in the log, and the server runs without them.
+	var clientHost *host.Host
+	switch {
+	case cfg.ClientRoot == "":
+	case group == nil:
+		log.Warn("TIMEVAULT_CLIENT_ROOT is set, but this server is not in the register of the servers, so it keeps no clients: " +
+			"register it with \"timevault-server cluster register <name>\" and restart the service")
+	default:
+		if clientHost, err = host.New(host.Options{Registry: group.Registry(), Name: group.Name(), URL: cfg.DatabaseURL, Root: cfg.ClientRoot, Log: log}); err != nil {
+			log.Warn("this server cannot keep clients", "error", err)
+			clientHost = nil
+		} else {
+			log.Info("this server keeps the clients on people's computers", "client_root", clientHost.Root())
+		}
+	}
+
 	// A restart that the local administrator asks for on the Site settings page: it is only done while no job runs.
 	// Drain stops the runner from taking another job, so once it has returned the number of running jobs can only fall.
 	restartSite := make(chan struct{}, 1)
@@ -670,7 +688,7 @@ func runServe(exe string, again *restart) error {
 	handler, err := server.New(svc, am, web.FS, server.Options{
 		Version: version, Location: time.Local, CookieSecure: cfg.CookieSecure, Deployment: cfg.Describe(),
 		SSOHost: cfg.SSOHost, SSORequireSameIP: cfg.SSORequireSameIP, TrustedProxies: cfg.TrustedProxies, BasePath: cfg.BasePath,
-		AvatarURL: cfg.AvatarURL, Update: updates, Site: site, WebLog: webSink, Group: group,
+		AvatarURL: cfg.AvatarURL, Update: updates, Site: site, WebLog: webSink, Group: group, Host: clientHost,
 	}, log)
 	if err != nil {
 		return err

@@ -217,6 +217,9 @@ func (g *Group) Name() string { return g.name }
 // Schema is the schema of this server.
 func (g *Group) Schema() string { return g.schema }
 
+// Registry is the register of the group, for a server that keeps the clients on people's computers (internal/host).
+func (g *Group) Registry() *Registry { return g.reg }
+
 // beat reports to the register; a failure is told once, and its end too.
 func (g *Group) beat(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

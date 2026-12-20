@@ -135,6 +135,14 @@ type Token struct {
 
 var machinePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// ValidMachine checks the id of a computer as the register keeps it: a SHA-256 in lower-case hex (MachineHash).
+func ValidMachine(machine string) error {
+	if !machinePattern.MatchString(machine) {
+		return errors.New("cluster: the id of the computer must be a SHA-256 in lower-case hex (MachineHash)")
+	}
+	return nil
+}
+
 // MachineHash is what the register keeps of the id of a computer (on Windows, MachineGuid): enough to recognise the
 // computer, nothing more.
 func MachineHash(id string) string {
@@ -246,8 +254,8 @@ func (r *Registry) AddPC(ctx context.Context, nc NewPC) (PC, error) {
 		*f.s = v
 	}
 	switch {
-	case !machinePattern.MatchString(nc.Machine):
-		return PC{}, errors.New("cluster: the id of the computer must be a SHA-256 in lower-case hex (MachineHash)")
+	case ValidMachine(nc.Machine) != nil:
+		return PC{}, ValidMachine(nc.Machine)
 	case nc.Storage != StorageServer && nc.Storage != StorageFolder:
 		return PC{}, fmt.Errorf("cluster: %q is not a kind of storage", nc.Storage)
 	case nc.Storage == StorageServer && nc.StoragePath != "":
@@ -578,8 +586,8 @@ func (r *Registry) TakeOver(ctx context.Context, client, owner, computer, machin
 	if err != nil {
 		return "", err
 	}
-	if !machinePattern.MatchString(machine) {
-		return "", errors.New("cluster: the id of the computer must be a SHA-256 in lower-case hex (MachineHash)")
+	if err := ValidMachine(machine); err != nil {
+		return "", err
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
