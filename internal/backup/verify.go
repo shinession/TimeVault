@@ -35,6 +35,30 @@ func (r VerifyResult) OK() bool {
 	return (r.ManifestOK || r.ManifestSkipped) && r.Missing == 0 && r.Corrupt == 0
 }
 
+// Summary says in one line what was checked.
+func (r VerifyResult) Summary() string {
+	manifest := "DOES NOT MATCH"
+	switch {
+	case r.ManifestSkipped:
+		manifest = "was not compared: the recovery point is partial because old versions were deleted"
+	case r.ManifestOK:
+		manifest = "matches"
+	}
+	return fmt.Sprintf("checked %d object(s): %d missing, %d corrupt, catalog manifest %s", r.Objects, r.Missing, r.Corrupt, manifest)
+}
+
+// Err is the error of a check that found something wrong, nil when nothing was.
+func (r VerifyResult) Err() error {
+	if r.OK() {
+		return nil
+	}
+	manifest := ""
+	if !r.ManifestOK {
+		manifest = ", catalog manifest mismatch"
+	}
+	return fmt.Errorf("integrity check failed: %d missing, %d corrupt object(s)%s", r.Missing, r.Corrupt, manifest)
+}
+
 func (r *VerifyResult) problem(format string, args ...any) {
 	if len(r.Problems) < maxProblems {
 		r.Problems = append(r.Problems, fmt.Sprintf(format, args...))

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"timevault/internal/backup"
 	"timevault/internal/catalog"
 	"timevault/internal/restore"
 )
@@ -68,6 +69,12 @@ const (
 	OpCatalogDiscard  = "catalog/discard"  // removes the recovery point, which found nothing to record
 	OpCatalogResolve  = "catalog/resolve"  // the entry at Rel at Seq, for a restore: catalog.Entry, or not_found
 	OpCatalogSources  = "catalog/sources"  // the folders of the computer, for a restore: []catalog.SourceSummary
+	// For the jobs on the computer's own shared folder (1.5.1): a verification (manifest, verified) and a cleanup
+	// (unreferenced, forget).
+	OpCatalogManifest     = "catalog/manifest"     // the digest of a recovery point (Seq) as the catalog gives it: CatalogManifestAnswer
+	OpCatalogVerified     = "catalog/verified"     // what the verification of the recovery point PointID found (State)
+	OpCatalogUnreferenced = "catalog/unreferenced" // objects that no version needs, after Hash, at most Limit: []catalog.ObjectRef
+	OpCatalogForget       = "catalog/forget"       // the content Hash is deleted, so its record goes: CatalogForgetAnswer
 
 	// The content of a client whose content is on its host, for the backup engine on the computer while it runs a job, and
 	// for a restore. Hashes are SHA-256 in lower-case hex. object, piece and list take the bytes themselves as
@@ -136,6 +143,8 @@ type JobContentRequest struct {
 type ContentHealthAnswer struct {
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail,omitempty"`
+	// Key is ErrQuota or ErrNoSpace when that is why.
+	Key string `json:"key,omitempty"`
 }
 
 // ContentDownloadRequest asks for the bytes of an object of the computer. The answer takes a Range header, so that a broken
@@ -166,6 +175,22 @@ type CatalogRequest struct {
 	Manifest []byte              `json:"manifest,omitempty"`
 	State    string              `json:"state,omitempty"`
 	Reason   string              `json:"reason,omitempty"`
+	// Hash and Limit are for the cleanup of the computer's own shared folder.
+	Hash  []byte `json:"hash,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+	// Call names a call that writes (1.5.1). The host keeps the answer to the last one of a job, so that a call that is sent
+	// again because its answer was lost is answered the same way and not done twice.
+	Call string `json:"call,omitempty"`
+}
+
+// CatalogManifestAnswer is the digest of a recovery point as the catalog gives it now.
+type CatalogManifestAnswer struct {
+	Manifest []byte `json:"manifest"`
+}
+
+// CatalogForgetAnswer says whether the record of the content went: not while a version needs it.
+type CatalogForgetAnswer struct {
+	Forgotten bool `json:"forgotten"`
 }
 
 // CatalogRootAnswer is the root node of the folder of the job.
@@ -318,6 +343,12 @@ type SyncRequest struct {
 	Computer string `json:"computer,omitempty"`
 	// RestoreRoot is the folder on the computer below which restores are written.
 	RestoreRoot string `json:"restore_root,omitempty"`
+	// Idle says that the computer runs no job now (1.5.1): a job that the host still holds for it belongs to a program that
+	// ended without a word (the computer was switched off), so the host ends it at once instead of waiting for a report.
+	Idle bool `json:"idle,omitempty"`
+	// Checked are the folders whose schedule asked for a backup and that the index of the computer saw no change in since
+	// the last scan, so that they were not scanned (1.5.1): the host records that the schedule ran.
+	Checked []int64 `json:"checked,omitempty"`
 }
 
 // SyncAnswer is what the host has for the client.
@@ -333,9 +364,11 @@ type SyncAnswer struct {
 	// Storage and StoragePath are where the content of the computer is (as setup answers).
 	Storage     string `json:"storage"`
 	StoragePath string `json:"storage_path,omitempty"`
-	// Version is the version of the program of the host; Program says that the host offers it (OpProgram).
+	// Version is the version of the program of the host; Program says that the host offers it (OpProgram), and Signed that
+	// it is a signed release, the only kind that a computer takes (1.5.1).
 	Version string `json:"version"`
 	Program bool   `json:"program,omitempty"`
+	Signed  bool   `json:"signed,omitempty"`
 }
 
 // The requests that a host makes of a computer through listen (Request.Op).
@@ -423,12 +456,18 @@ type ProgramAnswer struct {
 	Version string `json:"version"`
 	SHA256  string `json:"sha256"`
 	Size    int64  `json:"size"`
+	// Signed says that the program carries the signature of a release (update.ReadSignature): a computer takes no other.
+	Signed bool `json:"signed,omitempty"`
 }
 
 // The kinds of job that a computer runs (Job.Kind).
 const (
 	KindBackup  = "backup"
 	KindRestore = "restore"
+	// KindVerify checks a recovery point and KindPrune deletes the content that no version needs any more, both in the
+	// computer's own shared folder, which the host does not reach (1.5.1).
+	KindVerify = "verify"
+	KindPrune  = "prune"
 )
 
 // Job is a job of the client.
@@ -444,12 +483,17 @@ type Job struct {
 	CreatedAt   time.Time `json:"created_at"`
 	// Restore is what a restore restores: the computer runs it with restore.Manager.Execute, below its restore folder.
 	Restore *restore.Request `json:"restore,omitempty"`
+	// PointID is the recovery point that a verification checks, and Deep says that it reads every object again.
+	PointID int64 `json:"point_id,omitempty"`
+	Deep    bool  `json:"deep,omitempty"`
 }
 
 // JobItemsRequest records the outcome of items of a restore that the computer runs (jobs/items), at most 1,000 at a time.
 type JobItemsRequest struct {
 	ID    int64                `json:"id"`
 	Items []restore.StoredItem `json:"items"`
+	// Call names the call, so that items that are sent again are recorded once (1.5.1).
+	Call string `json:"call,omitempty"`
 }
 
 // JobStartRequest queues a backup of a folder (jobs/start). A folder that has one queued or running gets that one back.
@@ -468,6 +512,8 @@ type JobStartAnswer struct {
 // JobRequest names a job (jobs/claim).
 type JobRequest struct {
 	ID int64 `json:"id"`
+	// Call names the call (1.5.1): a claim that is sent again because its answer was lost gets the same answer.
+	Call string `json:"call,omitempty"`
 }
 
 // JobClaimAnswer gives the job to the computer, with its folder. From now on the computer reports at least every
@@ -518,8 +564,10 @@ type JobFinishRequest struct {
 	State   string `json:"state"`
 	Error   string `json:"error,omitempty"`
 	PointID int64  `json:"point_id,omitempty"`
-	// Restore is what a restore did.
-	Restore *restore.Result `json:"restore,omitempty"`
+	// Restore is what a restore did, Verify what a verification found and Sweep what a cleanup of the shared folder freed.
+	Restore *restore.Result      `json:"restore,omitempty"`
+	Verify  *backup.VerifyResult `json:"verify,omitempty"`
+	Sweep   *backup.SweepStats   `json:"sweep,omitempty"`
 }
 
 // Error is the answer to a call that failed: Key says why, for the program; Message says it for a person.

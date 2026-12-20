@@ -56,6 +56,8 @@ type Page struct {
 	Scope string
 	// ScopeActs says that the folders of the scope can be worked on from here: a person's computer that this server keeps.
 	ScopeActs bool
+	// computer says that the folders are those of a person's computer, owner that the visitor is that person.
+	computer, owner bool
 	// Group says that this server is in a group of servers that share the database, so the pages offer the servers.
 	Group bool
 	// Clients says that the register of the group has the clients on people's computers (version 3).
@@ -91,6 +93,10 @@ func (p *Page) CanSite() bool { return p.sess.Can(auth.PermSite) }
 // display folders, the paths people use over the network. On the pages of another server's folders only the
 // administrators of the user directory may: the local administrator of this server is not known there.
 func (p *Page) ShowPhysical() bool {
+	if p.computer {
+		// The folders of a person's computer are shown as they are to that person only, administrators included.
+		return p.owner
+	}
 	if p.Scope != "" {
 		return p.sess.Can(auth.PermManage) && !p.sess.Can(auth.PermSite)
 	}

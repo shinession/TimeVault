@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -87,6 +88,9 @@ type Options struct {
 	// ClientProgram is the program that this server offers to the computers it keeps, so that they replace themselves
 	// with the version of their host: normally the program of the server itself, which is also the client. Empty: none.
 	ClientProgram string
+	// ReleaseKeys are the public keys of the releases, with which this server looks whether its program is one; nil means
+	// update.ReleaseKeys.
+	ReleaseKeys []ed25519.PublicKey
 }
 
 // Server serves the web UI and the JSON API.
@@ -235,7 +239,7 @@ func (s *Server) routes() {
 	// What changes something is done on this server only in this version: s.local refuses a request that names another
 	// server, so that a folder of another server is never taken for the folder of this one that has the same number.
 	m.HandleFunc("POST /backups/run", s.need(auth.PermAccount, s.thisServerOrClient(s.handleRunBackup)))
-	m.HandleFunc("POST /backups/verify", s.need(auth.PermAccount, s.thisServerOnly(s.handleVerify)))
+	m.HandleFunc("POST /backups/verify", s.need(auth.PermAccount, s.thisServerOrClient(s.handleVerify)))
 	m.HandleFunc("POST /jobs/{id}/cancel", s.need(auth.PermAccount, s.thisServerOrClient(s.handleCancelJob)))
 	m.HandleFunc("POST /restore/preview", s.need(auth.PermAccount, s.thisServerOrClient(s.handleRestorePreview)))
 	m.HandleFunc("POST /restore/start", s.need(auth.PermAccount, s.thisServerOrClient(s.handleRestoreStart)))
@@ -259,6 +263,10 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /api/v1/clients", s.need(auth.PermManage, s.apiClients))
 	m.HandleFunc("POST /api/v1/client-accounts", s.need(auth.PermManage, s.apiClientAccountSave))
 	m.HandleFunc("DELETE /api/v1/client-accounts/{id}", s.need(auth.PermManage, s.apiClientAccountRemove))
+	// The owner of a computer says who else may see a folder of it (pages_share.go).
+	m.HandleFunc("GET /clients/share", s.need(auth.PermAccount, s.handleShare))
+	m.HandleFunc("POST /clients/share", s.need(auth.PermAccount, s.handleShareSave))
+	m.HandleFunc("PUT /api/v1/client-sources/{id}/access", s.need(auth.PermAccount, s.apiShare))
 	// The server-to-server API: the other servers of the group call it, signed with their key; no session, no CSRF token.
 	m.HandleFunc("POST "+cluster.PeerPath+"{op}", s.handlePeer)
 	// The calls of the clients on people's computers: JSON with a sign-in of their own as a bearer token (client_api.go).
@@ -625,7 +633,7 @@ func classify(err error) (int, string) {
 	case errors.Is(err, pathutil.ErrUnsafePath):
 		return http.StatusBadRequest, "errors.bad_path"
 	case errors.Is(err, backup.ErrInvalidSource), errors.Is(err, access.ErrInvalid), errors.Is(err, restore.ErrInvalidRequest), errors.Is(err, search.ErrBadQuery),
-		errors.Is(err, errBadAccount):
+		errors.Is(err, errBadAccount), errors.Is(err, host.ErrNotCommitted):
 		return http.StatusBadRequest, ""
 	case errors.Is(err, catalog.ErrConflict):
 		return http.StatusConflict, ""

@@ -132,8 +132,11 @@ func (h *Host) recordClient(ctx context.Context, pc cluster.PC, e audit.Event) {
 const maxItems = 1000
 
 // RestoreItems records the outcome of items of a restore that the computer runs (restore.Config.StoreItems on the
-// computer).
-func (h *Host) RestoreItems(ctx context.Context, token string, jobID int64, items []restore.StoredItem) error {
+// computer). Items that are sent again with the same call, because the answer was lost, are recorded once.
+func (h *Host) RestoreItems(ctx context.Context, token string, jobID int64, items []restore.StoredItem, call string) error {
+	if err := checkField("name of the call", call, false, 64); err != nil {
+		return err
+	}
 	if len(items) > maxItems {
 		return fmt.Errorf("%w: at most %d items in one call", ErrInvalid, maxItems)
 	}
@@ -151,11 +154,17 @@ func (h *Host) RestoreItems(ctx context.Context, token string, jobID int64, item
 	if err != nil {
 		return err
 	}
+	defer r.mu.Unlock()
 	if r.job.Kind != jobs.KindRestore {
-		r.mu.Unlock()
 		return fmt.Errorf("%w: only a restore has items", ErrInvalid)
 	}
 	r.last = h.now()
-	defer r.read()()
-	return restore.StoreItems(ctx, r.pool, jobID, items)
+	if call != "" && call == r.lastCall {
+		return nil
+	}
+	if err := restore.StoreItems(ctx, r.pool, jobID, items); err != nil {
+		return err
+	}
+	r.lastCall = call
+	return nil
 }

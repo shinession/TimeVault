@@ -100,7 +100,8 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientContentDownload(w, r)
 	case clientapi.OpCatalogSource, clientapi.OpCatalogLatest, clientapi.OpCatalogPoint, clientapi.OpCatalogRoot, clientapi.OpCatalogChildren,
 		clientapi.OpCatalogBegin, clientapi.OpCatalogApply, clientapi.OpCatalogCommit, clientapi.OpCatalogFail, clientapi.OpCatalogDiscard,
-		clientapi.OpCatalogResolve, clientapi.OpCatalogSources:
+		clientapi.OpCatalogResolve, clientapi.OpCatalogSources, clientapi.OpCatalogManifest, clientapi.OpCatalogVerified,
+		clientapi.OpCatalogUnreferenced, clientapi.OpCatalogForget:
 		s.clientCatalog(w, r, op)
 	default:
 		clientError(w, http.StatusNotFound, clientapi.ErrInvalidRequest, "no such operation")
@@ -349,7 +350,8 @@ func (s *Server) clientSync(w http.ResponseWriter, r *http.Request) {
 	if !decodeClient(w, r, &in) {
 		return
 	}
-	pc, acct, err := s.opts.Host.Sync(r.Context(), bearer(r), host.Presence{Version: in.Version, Computer: in.Computer, RestoreRoot: in.RestoreRoot})
+	pc, acct, err := s.opts.Host.Sync(r.Context(), bearer(r), host.Presence{Version: in.Version, Computer: in.Computer, RestoreRoot: in.RestoreRoot,
+		Idle: in.Idle, Checked: in.Checked})
 	if err != nil {
 		s.clientFailed(w, r, err)
 		return
@@ -360,8 +362,9 @@ func (s *Server) clientSync(w http.ResponseWriter, r *http.Request) {
 		s.clientFailed(w, r, err)
 		return
 	}
+	program, signed := s.offers()
 	out := clientapi.SyncAnswer{Every: clientapi.SyncEvery, QuotaBytes: acct.QuotaBytes, UsedBytes: acct.UsedBytes, Jobs: make([]clientapi.Job, 0, len(queued)),
-		Storage: pc.Storage, StoragePath: pc.StoragePath, Version: s.opts.Version, Program: s.opts.ClientProgram != ""}
+		Storage: pc.Storage, StoragePath: pc.StoragePath, Version: s.opts.Version, Program: program, Signed: signed}
 	for _, j := range queued {
 		out.Jobs = append(out.Jobs, clientJob(j))
 	}
@@ -485,6 +488,9 @@ func clientJob(j jobs.Job) clientapi.Job {
 	if req, ok := host.RestoreRequest(j); ok {
 		out.Restore = &req
 	}
+	if point, deep, ok := host.VerifyRequest(j); ok {
+		out.PointID, out.Deep = point, deep
+	}
 	return out
 }
 
@@ -494,7 +500,7 @@ func (s *Server) clientJobItems(w http.ResponseWriter, r *http.Request) {
 	if !decodeClient(w, r, &in) {
 		return
 	}
-	if err := s.opts.Host.RestoreItems(r.Context(), bearer(r), in.ID, in.Items); err != nil {
+	if err := s.opts.Host.RestoreItems(r.Context(), bearer(r), in.ID, in.Items, in.Call); err != nil {
 		s.clientFailed(w, r, err)
 		return
 	}
@@ -521,7 +527,7 @@ func (s *Server) clientJobClaim(w http.ResponseWriter, r *http.Request) {
 	if !decodeClient(w, r, &in) {
 		return
 	}
-	job, src, err := s.opts.Host.Claim(r.Context(), bearer(r), in.ID)
+	job, src, err := s.opts.Host.ClaimCall(r.Context(), bearer(r), in.ID, in.Call)
 	if err != nil {
 		s.clientFailed(w, r, err)
 		return
@@ -553,7 +559,8 @@ func (s *Server) clientJobFinish(w http.ResponseWriter, r *http.Request) {
 	if !decodeClient(w, r, &in) {
 		return
 	}
-	if err := s.opts.Host.Finish(r.Context(), bearer(r), in.ID, host.Outcome{State: in.State, Error: in.Error, PointID: in.PointID, Restore: in.Restore}); err != nil {
+	if err := s.opts.Host.Finish(r.Context(), bearer(r), in.ID, host.Outcome{State: in.State, Error: in.Error, PointID: in.PointID, Restore: in.Restore,
+		Verify: in.Verify, Sweep: in.Sweep}); err != nil {
 		s.clientFailed(w, r, err)
 		return
 	}
@@ -743,12 +750,16 @@ func (s *Server) clientContentJob(w http.ResponseWriter, r *http.Request, op str
 		writeJSON(w, http.StatusOK, struct{}{})
 		return
 	}
-	health, err := s.opts.Host.ContentHealth(r.Context(), bearer(r), in.Job)
+	health, full, err := s.opts.Host.ContentHealth(r.Context(), bearer(r), in.Job)
 	if err != nil {
 		s.clientFailed(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, clientapi.ContentHealthAnswer{OK: health.OK, Detail: health.Detail})
+	out := clientapi.ContentHealthAnswer{OK: health.OK, Detail: health.Detail}
+	if full != nil {
+		_, out.Key, out.Detail, _ = clientRefusal(full)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // clientContentDownload sends the bytes of an object of the computer, with Range. The write deadline of the server is moved

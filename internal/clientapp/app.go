@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"timevault/internal/backup"
 	"timevault/internal/client"
 	"timevault/internal/clientapi"
 	"timevault/internal/cluster"
@@ -35,7 +37,7 @@ type Options struct {
 	MachineID string
 	// DefaultRestoreRoot is the restore folder until the person chooses one.
 	DefaultRestoreRoot string
-	// HTTP makes the calls to the host; nil means a client with time limits.
+	// HTTP makes the calls to the host; nil means a client that notices a lost connection within about a minute.
 	HTTP *http.Client
 	// OpenURL opens an address in the browser of the person (single sign-on, the pages of the host).
 	OpenURL func(string) error
@@ -44,14 +46,10 @@ type Options struct {
 	Index func(ctx context.Context, roots func(context.Context) ([]string, error)) search.Provider
 	// Update replaces the program with the one the host offers (SelfUpdate); nil: no update. Restart is called when it
 	// did: the program ends and starts again; it must return at once.
-	Update  func(ctx context.Context, src update.Source, version string) error
-	Restart func()
-	// InsecureUpdates takes the program of a host that is reached with http too. The program runs with administrator
-	// rights and is checked only against the hash that the same host gives, so anybody on the way could replace it: only
-	// tests set this. Without it a host reached with http is not updated from (View.UpdateBlocked).
-	InsecureUpdates bool
-	Autostart       Autostart
-	Log             *slog.Logger
+	Update    func(ctx context.Context, src update.Source, version string) error
+	Restart   func()
+	Autostart Autostart
+	Log       *slog.Logger
 	// OnChange is called when the View changed; it must return at once.
 	OnChange func()
 	// RunnerRetry is how long the runner waits after the host could not be reached; 0 means a minute.
@@ -114,11 +112,13 @@ type View struct {
 	Autostart          bool     `json:"autostart"`
 	AutostartAvailable bool     `json:"autostart_available"`
 	TookOver           bool     `json:"took_over"`
-	// UpdateBlocked: the host runs another version, and this program does not take it because the host is reached with
-	// http; the IT department installs the new version.
-	UpdateBlocked bool          `json:"update_blocked"`
-	Language      string        `json:"language"`
-	Status        client.Status `json:"status"`
+	// UpdateBlocked: the host runs a newer version, and this program does not take it because the host does not offer it as a
+	// signed release; the IT department installs the new version.
+	UpdateBlocked bool `json:"update_blocked"`
+	// NewFolder is what the form of a new folder proposes.
+	NewFolder Folder        `json:"new_folder"`
+	Language  string        `json:"language"`
+	Status    client.Status `json:"status"`
 	// Seq changes with every change of the view.
 	Seq uint64 `json:"seq"`
 }
@@ -151,7 +151,8 @@ func New(o Options) *App {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
 	if o.HTTP == nil {
-		o.HTTP = &http.Client{Timeout: 10 * time.Minute, Transport: transport()}
+		// No Timeout here: it would cut off a large file that takes longer to restore. client.Conn bounds each call.
+		o.HTTP = &http.Client{Transport: transport()}
 	}
 	if o.SSOEvery <= 0 {
 		o.SSOEvery = time.Second
@@ -161,7 +162,9 @@ func New(o Options) *App {
 
 func transport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
-	t.ResponseHeaderTimeout = 2 * time.Minute
+	// A notebook that changed its network or slept holds connections that nobody answers any more.
+	t.DialContext = (&net.Dialer{Timeout: 20 * time.Second,
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: 20 * time.Second, Interval: 10 * time.Second, Count: 4}}).DialContext
 	return t
 }
 
@@ -209,13 +212,9 @@ func (a *App) startRunner() {
 	if a.runner != nil || a.closing || s.Host == "" || a.o.Store.Token() == "" {
 		return
 	}
-	upd := a.o.Update
-	if !a.updatesFrom(s.Host) {
-		upd = nil
-	}
 	r := client.NewRunner(client.RunnerConfig{
 		Conn: a.conn(s), Version: a.o.Version, Computer: a.o.Computer, RestoreRoot: a.restoreRoot,
-		Schedule: a.o.Store, Walks: a.o.Store, Update: upd, OnChange: a.changed, Log: a.log, Retry: a.o.RunnerRetry,
+		Schedule: a.o.Store, Walks: a.o.Store, Update: a.o.Update, OnChange: a.changed, Log: a.log, Retry: a.o.RunnerRetry,
 	})
 	ctx, cancel := context.WithCancel(a.ctx)
 	done := make(chan struct{})
@@ -294,7 +293,7 @@ func (a *App) restartRunner() {
 // View is what the window shows now.
 func (a *App) View() View {
 	s := a.o.Store.Get()
-	v := View{Version: a.o.Version, Computer: a.o.Computer, Host: s.Host, HostName: s.HostName, Client: s.Client, Owner: s.Owner,
+	v := View{NewFolder: newFolder(), Version: a.o.Version, Computer: a.o.Computer, Host: s.Host, HostName: s.HostName, Client: s.Client, Owner: s.Owner,
 		OwnerName: s.OwnerName, RestoreRoot: a.restoreRoot(), TookOver: s.TookOver, Language: s.Language,
 		Searchable: a.o.Index != nil && !s.SearchOff, SearchAvailable: a.o.Index != nil}
 	switch {
@@ -326,13 +325,8 @@ func (a *App) View() View {
 	if v.Status.Sources == nil {
 		v.Status.Sources = []clientapi.Source{}
 	}
-	v.UpdateBlocked = v.Status.HostVersion != "" && !update.SameVersion(v.Status.HostVersion, a.o.Version) && !a.updatesFrom(s.Host)
+	v.UpdateBlocked = update.Newer(v.Status.HostVersion, a.o.Version) && !v.Status.HostSigned
 	return v
-}
-
-// updatesFrom says whether the program takes the program of a host: only one reached with https (InsecureUpdates aside).
-func (a *App) updatesFrom(host string) bool {
-	return a.o.Update != nil && (a.o.InsecureUpdates || strings.HasPrefix(strings.ToLower(host), "https://"))
 }
 
 // errBusy: another action of the window runs.
@@ -375,8 +369,7 @@ func messageOf(err error) *Message {
 	case errors.As(err, &inv):
 		return &Message{Key: inv.key, Detail: inv.detail}
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
+	if client.Unreachable(err) {
 		return &Message{Key: MsgUnreachable, Detail: err.Error()}
 	}
 	return &Message{Key: MsgFailed, Detail: err.Error()}
@@ -388,6 +381,16 @@ type invalidError struct{ key, detail string }
 func (e *invalidError) Error() string { return e.key + ": " + e.detail }
 
 func invalid(key, detail string) error { return &invalidError{key: key, detail: detail} }
+
+// hosts are the addresses to try for what the person typed: that one, or, without http:// or https:// before it, first with
+// https and then with http. The window shows the one that answered.
+func hosts(address string) ([]string, error) {
+	first, err := normalizeHost(address)
+	if err != nil || strings.Contains(address, "://") {
+		return []string{first}, err
+	}
+	return []string{first, "http://" + strings.TrimPrefix(first, "https://")}, nil
+}
 
 // normalizeHost makes the address of a host from what the person typed: http(s)://server[/path], without a trailing
 // slash. An address without a scheme is taken as https.
@@ -406,9 +409,12 @@ func normalizeHost(address string) (string, error) {
 	return strings.TrimRight(u.Scheme+"://"+u.Host+u.EscapedPath(), "/"), nil
 }
 
+// helloTimeout is how long a host may take to say who it is.
+const helloTimeout = 20 * time.Second
+
 // Connect chooses the host: it has to keep clients and speak this version of the protocol.
 func (a *App) Connect(address string) error {
-	base, err := normalizeHost(address)
+	bases, err := hosts(address)
 	if err != nil {
 		return err
 	}
@@ -417,7 +423,16 @@ func (a *App) Connect(address string) error {
 	}
 	return a.do("connect", func(ctx context.Context) (*Message, error) {
 		var hello clientapi.HelloAnswer
-		if err := (&client.Conn{Base: base, HTTP: a.o.HTTP}).Call(ctx, clientapi.OpHello, struct{}{}, &hello); err != nil {
+		base, err := "", error(nil)
+		for _, base = range bases {
+			try, cancel := context.WithTimeout(ctx, helloTimeout)
+			err = (&client.Conn{Base: base, HTTP: a.o.HTTP}).Call(try, clientapi.OpHello, struct{}{}, &hello)
+			cancel()
+			if err == nil || !client.Unreachable(err) {
+				break
+			}
+		}
+		if err != nil {
 			return nil, err
 		}
 		switch {
@@ -426,7 +441,12 @@ func (a *App) Connect(address string) error {
 		case !hello.Accepts:
 			return &Message{Key: clientapi.ErrNotAHost}, nil
 		}
-		if err := a.o.Store.Update(func(s *Settings) { s.Host, s.HostName = base, hello.Host }); err != nil {
+		if err := a.o.Store.Update(func(s *Settings) {
+			if s.Host != base {
+				s.Client = "" // a client of another host
+			}
+			s.Host, s.HostName = base, hello.Host
+		}); err != nil {
 			return nil, err
 		}
 		return &Message{OK: true, Key: MsgConnected, Detail: hello.Host}, nil
@@ -464,13 +484,14 @@ func (a *App) signedIn(in clientapi.SignInAnswer) (*Message, error) {
 	}
 	first := false
 	if err := a.o.Store.Update(func(s *Settings) {
+		if in.TookOver || in.Client != s.Client {
+			// The schedule and the scans of another computer, or of another host, are not this one's: the folders have the same
+			// numbers there.
+			s.LastBackup, s.Walks, s.Retries = nil, nil, nil
+		}
 		s.Token, s.Client, s.Owner, s.OwnerName, s.TookOver = sealed, in.Client, in.Owner, in.OwnerName, in.TookOver
 		if in.Host != "" {
 			s.HostName = in.Host
-		}
-		if in.TookOver {
-			// The schedule and the scans of the old computer are not this one's.
-			s.LastBackup, s.Walks = nil, nil
 		}
 		first = !s.AutostartSet
 		s.AutostartSet = true
@@ -601,6 +622,12 @@ type Folder struct {
 	ConfirmPrune    bool     `json:"confirm_prune"`
 }
 
+// newFolder is what the form of a new folder proposes: a backup a day, and what a server proposes for the excludes and the days
+// that deleted files are kept.
+func newFolder() Folder {
+	return Folder{ScheduleMinutes: 24 * 60, KeepDeletedDays: backup.DefaultKeepDeletedDays, Excludes: backup.DefaultExcludes, Enabled: true}
+}
+
 func optional(n int) *int {
 	if n <= 0 {
 		return nil
@@ -608,14 +635,19 @@ func optional(n int) *int {
 	return &n
 }
 
-func (f Folder) request() (clientapi.SourceRequest, error) {
+// request is the folder as the host takes it. cur is the folder as it is, nil for a new one: its place is only looked at on
+// the disk when it is another one or the folder is switched on, so that a folder that is gone (deleted, or on a drive that is
+// not there) can still be switched off and its other settings changed.
+func (f Folder) request(cur *clientapi.Source) (clientapi.SourceRequest, error) {
 	path := strings.TrimSpace(f.Path)
 	if !filepath.IsAbs(path) {
 		return clientapi.SourceRequest{}, invalid(MsgNoFolder, path)
 	}
 	path = filepath.Clean(path)
-	if st, err := os.Stat(path); err != nil || !st.IsDir() {
-		return clientapi.SourceRequest{}, invalid(MsgNoFolder, path)
+	if cur == nil || !strings.EqualFold(path, filepath.Clean(cur.RootPath)) || (f.Enabled && !cur.Enabled) {
+		if st, err := os.Stat(path); err != nil || !st.IsDir() {
+			return clientapi.SourceRequest{}, invalid(MsgNoFolder, path)
+		}
 	}
 	name := strings.TrimSpace(f.Name)
 	if name == "" {
@@ -639,6 +671,22 @@ func (a *App) ready() (Settings, error) {
 	return s, nil
 }
 
+// folder is a folder of the computer as the runner last heard of it, nil when it does not know it.
+func (a *App) folder(id int64) *clientapi.Source {
+	a.mu.Lock()
+	r := a.runner
+	a.mu.Unlock()
+	if r == nil {
+		return nil
+	}
+	for _, src := range r.Status().Sources {
+		if src.ID == id {
+			return &src
+		}
+	}
+	return nil
+}
+
 // wakeRunner makes the runner sync now, so that the window shows the change.
 func (a *App) wakeRunner() {
 	a.mu.Lock()
@@ -658,7 +706,7 @@ func (a *App) AddFolder(f Folder) error {
 	if err != nil {
 		return err
 	}
-	req, err := f.request()
+	req, err := f.request(nil)
 	if err != nil {
 		return err
 	}
@@ -677,7 +725,7 @@ func (a *App) UpdateFolder(f Folder) error {
 	if err != nil {
 		return err
 	}
-	req, err := f.request()
+	req, err := f.request(a.folder(f.ID))
 	if err != nil {
 		return err
 	}

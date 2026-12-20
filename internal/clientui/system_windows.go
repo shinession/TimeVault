@@ -3,6 +3,7 @@
 package clientui
 
 import (
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	utf16enc "unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -155,7 +157,9 @@ func (DPAPI) Unprotect(sealed []byte) ([]byte, error) {
 const TaskName = `TimeVault\Client`
 
 // Autostart is the start of the program with Windows: a scheduled task that starts it with the highest rights when the
-// person signs in to Windows, so that Windows does not ask every time.
+// person signs in to Windows, so that Windows does not ask every time. The task is described in full (TaskXML), because what
+// schtasks.exe leaves to the defaults of Windows is wrong for a notebook: such a task does not start on battery, is ended when
+// the power is unplugged, and is ended after three days.
 type Autostart struct {
 	Exe string
 	// run runs schtasks.exe; tests replace it.
@@ -172,10 +176,80 @@ func schtasks(args ...string) (string, error) {
 	return string(out), err
 }
 
-// CreateArgs are the arguments of schtasks.exe that set the task up.
-func (a *Autostart) CreateArgs() []string {
-	return []string{"/Create", "/F", "/TN", TaskName, "/SC", "ONLOGON", "/RL", "HIGHEST", "/IT", "/TR",
-		windows.ComposeCommandLine([]string{a.Exe, "client", "--background"})}
+// TaskXML describes the task for the Task Scheduler: at the sign-in of the account with the SID, with the highest rights, on
+// battery too, and for as long as it runs.
+func (a *Autostart) TaskXML(sid string) string {
+	esc := func(s string) string {
+		var b strings.Builder
+		_ = xml.EscapeText(&b, []byte(s))
+		return b.String()
+	}
+	return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Starts the TimeVault client, which backs up this computer.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>` + esc(sid) + `</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>` + esc(sid) + `</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>` + esc(a.Exe) + `</Command>
+      <Arguments>client --background</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+`
+}
+
+// create sets the task up from its description, which schtasks.exe reads from a file in UTF-16.
+func (a *Autostart) create() (string, error) {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return "", fmt.Errorf("read the account of the program: %w", err)
+	}
+	f, err := os.CreateTemp("", "timevault-task-*.xml")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	text := []byte{0xff, 0xfe}
+	for _, u := range utf16enc.Encode([]rune(a.TaskXML(user.User.Sid.String()))) {
+		text = append(text, byte(u), byte(u>>8))
+	}
+	_, err = f.Write(text)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", err
+	}
+	return a.run("/Create", "/F", "/TN", TaskName, "/XML", f.Name())
 }
 
 // Enabled says whether the task is there.
@@ -189,7 +263,7 @@ func (a *Autostart) Set(on bool) error {
 	var out string
 	var err error
 	if on {
-		out, err = a.run(a.CreateArgs()...)
+		out, err = a.create()
 	} else {
 		if !a.Enabled() {
 			return nil
@@ -197,7 +271,7 @@ func (a *Autostart) Set(on bool) error {
 		out, err = a.run("/Delete", "/F", "/TN", TaskName)
 	}
 	if err != nil {
-		return fmt.Errorf("the scheduled task %s: %s", TaskName, strings.TrimSpace(out))
+		return fmt.Errorf("the scheduled task %s: %s (%w)", TaskName, strings.TrimSpace(out), err)
 	}
 	return nil
 }

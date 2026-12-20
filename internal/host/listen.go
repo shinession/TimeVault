@@ -87,6 +87,7 @@ func (h *Host) Listen(ctx context.Context, token string, hold time.Duration) (cl
 	if err != nil {
 		return clientapi.ListenAnswer{}, err
 	}
+	h.seen(ctx, pc.Name)
 	l := h.lineOf(pc.Name)
 	l.mu.Lock()
 	l.listening++

@@ -200,7 +200,11 @@ func TestTheComputerRunsABackupJobThatTheHostWatches(t *testing.T) {
 		t.Fatal("the gate of the sweep must be given back when the job ends")
 	}
 	gate.Release()
-	if err := e.host.Finish(ctx, tok, job.ID, host.Outcome{State: host.OutcomeFailed, Error: "again"}); !errors.Is(err, host.ErrJobNotRunning) {
+	// The same finish again was sent because its answer was lost; another end of the job is refused.
+	if err := e.host.Finish(ctx, tok, job.ID, host.Outcome{State: host.OutcomeFailed, Error: "again"}); err != nil {
+		t.Fatalf("finishing a job again in the same way = %v", err)
+	}
+	if err := e.host.Finish(ctx, tok, job.ID, host.Outcome{State: host.OutcomeCanceled}); !errors.Is(err, host.ErrJobNotRunning) {
 		t.Fatalf("finishing a job twice = %v, want ErrJobNotRunning", err)
 	}
 	var finished int

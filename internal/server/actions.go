@@ -95,6 +95,25 @@ func (a actions) startRestore(ctx context.Context, actor service.Actor, req rest
 	return a.s.svc.StartRestore(ctx, actor, req, token, idem, confirmOverwrite)
 }
 
+func (a actions) startVerify(ctx context.Context, actor service.Actor, sourceID, pointID int64, deep bool) (jobs.Job, bool, error) {
+	if pc := a.client(); pc != nil {
+		return a.s.opts.Host.StartVerifyAs(ctx, *pc, actor.User, sourceID, pointID, deep)
+	}
+	return a.s.svc.StartVerify(ctx, actor, sourceID, pointID, deep)
+}
+
+// restoreLevel is the level that a restore needs: on this server whoever may browse a folder may restore from it, into the
+// restore folder of the server. A restore of a computer writes on the disk of its owner, so it is for the owner and for whom
+// the owner trusts with the backups of the folder.
+func (a actions) restoreLevel() access.Level { return restoreLevel(a.rc) }
+
+func restoreLevel(rc reach) access.Level {
+	if rc.client() != nil {
+		return access.Backup
+	}
+	return access.Browse
+}
+
 func (a actions) job(ctx context.Context, id int64) (jobs.Job, error) { return a.rc.rd.Job(ctx, id) }
 
 func (a actions) cancelJob(ctx context.Context, actor service.Actor, id int64) (bool, error) {
@@ -111,4 +130,15 @@ func (s *Server) restoreEnabledAt(rc reach) bool {
 		return s.svc.RestoreEnabled()
 	}
 	return s.hostsClient(rc) && rc.client().RestoreRoot != ""
+}
+
+// restoreFor says whether the visitor can restore from a folder of a reach here, and the text key of why not.
+func (s *Server) restoreFor(sess auth.Session, rc reach, src catalog.Source) (ok bool, why string) {
+	switch {
+	case rc.client() != nil && levelAt(sess, rc, src) < restoreLevel(rc):
+		return false, "clients.restore_owner"
+	case !s.restoreEnabledAt(rc):
+		return false, "history.restore_disabled"
+	}
+	return true, ""
 }

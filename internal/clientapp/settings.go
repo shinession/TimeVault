@@ -51,6 +51,8 @@ type Settings struct {
 	Language string `json:"language,omitempty"`
 	// LastBackup is when each folder (by its number) was backed up last by this computer.
 	LastBackup map[string]time.Time `json:"last_backup,omitempty"`
+	// Retries are the folders whose last scheduled backup failed, with when it is tried again.
+	Retries map[string]client.Retry `json:"retries,omitempty"`
 	// Walks are the last complete scans of the folders, for the probe of the index before a scheduled backup.
 	Walks map[string]client.Walk `json:"walks,omitempty"`
 	// TookOver: the last sign-in took the backups of another computer over, so the folders are off until they are checked.
@@ -75,7 +77,7 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	for _, k := range []string{"host", "host_name", "client", "owner", "owner_name", "token", "restore_root", "search_off",
-		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at", "walks"} {
+		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at", "walks", "retries"} {
 		delete(all, k)
 	}
 	*s = Settings(p)
@@ -150,6 +152,10 @@ func (st *Store) copyLocked() Settings {
 	s.LastBackup = make(map[string]time.Time, len(st.s.LastBackup))
 	for k, v := range st.s.LastBackup {
 		s.LastBackup[k] = v
+	}
+	s.Retries = make(map[string]client.Retry, len(st.s.Retries))
+	for k, v := range st.s.Retries {
+		s.Retries[k] = v
 	}
 	s.Walks = make(map[string]client.Walk, len(st.s.Walks))
 	for k, v := range st.s.Walks {
@@ -268,5 +274,24 @@ func (st *Store) SetLastBackup(source int64, at time.Time) {
 			s.LastBackup = map[string]time.Time{}
 		}
 		s.LastBackup[strconv.FormatInt(source, 10)] = at.UTC()
+		delete(s.Retries, strconv.FormatInt(source, 10))
+	})
+}
+
+// LastRetry and SetRetry are the rest of the client.Schedule of the runner.
+func (st *Store) LastRetry(source int64) (client.Retry, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	r, ok := st.s.Retries[strconv.FormatInt(source, 10)]
+	return r, ok
+}
+
+func (st *Store) SetRetry(source int64, r client.Retry) {
+	r.Next = r.Next.UTC()
+	_ = st.Update(func(s *Settings) {
+		if s.Retries == nil {
+			s.Retries = map[string]client.Retry{}
+		}
+		s.Retries[strconv.FormatInt(source, 10)] = r
 	})
 }

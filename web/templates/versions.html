@@ -60,7 +60,7 @@
       </tbody>
     </table>
   </div>
-  {{if and $.CanRestore (not .RestoreEnabled)}}<p class="tv-muted tv-small">{{$.T "history.restore_disabled"}}</p>{{end}}
+  {{if and $.CanRestore (not .RestoreEnabled)}}<p class="tv-muted tv-small">{{$.T .RestoreWhy}}</p>{{end}}
 </section>
 {{end}}
 {{end}}

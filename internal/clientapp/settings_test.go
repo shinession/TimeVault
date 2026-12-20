@@ -92,3 +92,14 @@ func TestTheAddressOfAHost(t *testing.T) {
 		}
 	}
 }
+
+// A restore of a large file or of many files takes as long as it takes: an http.Client with a Timeout would end it.
+func TestTheCallsOfTheProgramHaveNoTotalTimeout(t *testing.T) {
+	store, err := OpenStore(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := New(Options{Store: store}); a.o.HTTP.Timeout != 0 {
+		t.Fatalf("the calls of the program end after %v, with the file that they read", a.o.HTTP.Timeout)
+	}
+}

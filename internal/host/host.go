@@ -67,6 +67,9 @@ type Options struct {
 	MinFree uint64
 }
 
+// seenEvery is how often a client that runs a job is recorded as there.
+const seenEvery = 30 * time.Second
+
 // DefaultMinFree is the free space that the disk of the clients keeps unless Options.MinFree says otherwise.
 const DefaultMinFree = 1 << 30
 
@@ -96,6 +99,17 @@ type Host struct {
 	jobsMu sync.Mutex
 	active map[string]*running
 	gates  map[string]*backup.Gate
+	// finished is the last job that each computer finished, by the name of the client (Finish).
+	finished map[string]ended
+
+	// seenAt is when each client was last recorded as there by seen, by name.
+	seenMu sync.Mutex
+	seenAt map[string]time.Time
+
+	// verifying are the verifications that this host runs, by client and job (verify.go); verifyOne lets one run at a time.
+	verifyMu  sync.Mutex
+	verifying map[verifyKey]context.CancelFunc
+	verifyOne chan struct{}
 
 	now func() time.Time
 
@@ -152,6 +166,7 @@ func New(o Options) (*Host, error) {
 	}
 	h := &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, now: now, pools: map[string]*pgxpool.Pool{},
 		recovered: map[string]bool{}, active: map[string]*running{}, gates: map[string]*backup.Gate{},
+		finished: map[string]ended{}, seenAt: map[string]time.Time{}, verifying: map[verifyKey]context.CancelFunc{}, verifyOne: make(chan struct{}, 1),
 		repos: map[string]*repository.Store{}, minFree: minFree, restoreKey: newRestoreKey()}
 	h.bgCtx, h.bgCancel = context.WithCancel(context.Background())
 	return h, nil
@@ -372,6 +387,7 @@ func (h *Host) ready(ctx context.Context, pc cluster.PC) (*pgxpool.Pool, error) 
 		h.log.Warn("jobs of a client were interrupted by a restart of this server", "client", pc.Name, "jobs", tag.RowsAffected(), "points", points)
 	}
 	h.recovered[pc.Schema] = true
+	h.resumeVerifies(pc, pool)
 	return pool, nil
 }
 
@@ -439,7 +455,14 @@ func (h *Host) Client(ctx context.Context, token string) (cluster.PC, error) {
 // Presence is what a client says when it asks its host (clientapi.SyncRequest).
 type Presence struct {
 	Version, Computer, RestoreRoot string
+	// Idle says that the computer runs no job now.
+	Idle bool
+	// Checked are the folders whose schedule ran without a scan, because the index of the computer saw no change.
+	Checked []int64
 }
+
+// maxChecked is the most folders in Presence.Checked.
+const maxChecked = 1000
 
 // Sync records that the client of a sign-in is there and returns it with its account.
 func (h *Host) Sync(ctx context.Context, token string, p Presence) (cluster.PC, cluster.Account, error) {
@@ -447,12 +470,29 @@ func (h *Host) Sync(ctx context.Context, token string, p Presence) (cluster.PC, 
 		checkField("restore folder", p.RestoreRoot, false, 1024)); err != nil {
 		return cluster.PC{}, cluster.Account{}, err
 	}
+	if len(p.Checked) > maxChecked {
+		return cluster.PC{}, cluster.Account{}, fmt.Errorf("%w: at most %d folders in one call", ErrInvalid, maxChecked)
+	}
 	pc, err := h.Client(ctx, token)
 	if err != nil {
 		return cluster.PC{}, cluster.Account{}, err
 	}
 	if err := h.report(ctx, pc, p.Version, p.Computer, strings.TrimSpace(p.RestoreRoot)); err != nil {
 		return cluster.PC{}, cluster.Account{}, err
+	}
+	if p.Idle {
+		h.endLost(ctx, pc.Name)
+	}
+	if len(p.Checked) > 0 {
+		pool, err := h.ready(ctx, pc)
+		if err != nil {
+			return cluster.PC{}, cluster.Account{}, err
+		}
+		for _, id := range p.Checked {
+			if err := catalog.NewStore(pool).MarkRun(ctx, id); err != nil {
+				return cluster.PC{}, cluster.Account{}, err
+			}
+		}
 	}
 	acct, err := h.reg.Account(ctx, pc.Owner)
 	if err != nil {

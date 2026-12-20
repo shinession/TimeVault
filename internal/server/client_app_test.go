@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"io"
 	"os"
@@ -329,54 +330,95 @@ func TestTheProgramOnAComputerSignsInWithWindows(t *testing.T) {
 	}
 }
 
-func TestTheProgramOnAComputerTakesTheVersionOfItsHost(t *testing.T) {
-	offered := filepath.Join(t.TempDir(), "timevault-server.exe")
-	if err := os.WriteFile(offered, []byte("the program of the host"), 0o755); err != nil {
+func TestTheProgramOnAComputerTakesTheSignedReleaseOfItsHost(t *testing.T) {
+	text, _, err := update.NewReleaseKey()
+	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHostHarness(t, func(o *server.Options) { o.ClientProgram, o.Version = offered, "1.4.0" })
-	exe := filepath.Join(t.TempDir(), "timevault-server.exe")
+	key, err := update.ParseReleaseKey(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []ed25519.PublicKey{key.Public().(ed25519.PublicKey)}
+	dir := t.TempDir()
+	built, offered := filepath.Join(dir, "built.exe"), filepath.Join(dir, "timevault.exe")
+	if err := os.WriteFile(built, []byte("the program of the host"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(offered, []byte("not signed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := newHostHarness(t, func(o *server.Options) { o.ClientProgram, o.Version, o.ReleaseKeys = offered, "1.6.0", keys })
+	exe := filepath.Join(t.TempDir(), "timevault.exe")
 	if err := os.WriteFile(exe, []byte("the old program"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var restarts atomic.Int32
-	// From a host reached with http the program does not take another program: it says so.
-	careful := newProgram(t, h, "1.0.0", func(o *clientapp.Options) {
-		o.Update = clientapp.SelfUpdate(o.Store, exe, "1.0.0")
-		o.Restart = func() { restarts.Add(1) }
-	})
-	if err := careful.app.Connect(h.srv.URL); err != nil {
-		t.Fatal(err)
+	signIn := func(version string, keys []ed25519.PublicKey) (*program, *clientapp.Store) {
+		t.Helper()
+		var store *clientapp.Store
+		p := newProgram(t, h, version, func(o *clientapp.Options) {
+			store = o.Store
+			o.Update = clientapp.SelfUpdate(o.Store, exe, version, keys)
+			o.Restart = func() { restarts.Add(1) }
+		})
+		if err := p.app.Connect(h.srv.URL); err != nil {
+			t.Fatal(err)
+		}
+		p.done("connect")
+		if err := p.app.SignIn(userID, "alice-secret", ""); err != nil {
+			t.Fatal(err)
+		}
+		p.done("sign-in")
+		return p, store
 	}
-	careful.done("connect")
-	if err := careful.app.SignIn(userID, "alice-secret", ""); err != nil {
-		t.Fatal(err)
+	signOut := func(p *program) {
+		t.Helper()
+		if err := p.app.SignOut(); err != nil {
+			t.Fatal(err)
+		}
+		p.done("sign-out")
 	}
-	careful.done("sign-in")
-	careful.until("the version of the host", func(v clientapp.View) bool { return v.UpdateBlocked })
-	if got, _ := os.ReadFile(exe); string(got) != "the old program" || restarts.Load() != 0 {
-		t.Fatalf("the program took the program of a host reached with http: %q, %d restarts", got, restarts.Load())
+	untouched := func(what string) {
+		t.Helper()
+		if got, _ := os.ReadFile(exe); string(got) != "the old program" || restarts.Load() != 0 {
+			t.Fatalf("%s: the program is %q after %d restarts", what, got, restarts.Load())
+		}
 	}
-	if err := careful.app.SignOut(); err != nil {
-		t.Fatal(err)
-	}
-	careful.done("sign-out")
 
-	var store *clientapp.Store
-	p := newProgram(t, h, "1.0.0", func(o *clientapp.Options) {
-		store = o.Store
-		o.Update = clientapp.SelfUpdate(o.Store, exe, "1.0.0")
-		o.Restart = func() { restarts.Add(1) }
-		o.InsecureUpdates = true // the test host has no TLS
-	})
-	if err := p.app.Connect(h.srv.URL); err != nil {
+	// A program that is not a signed release is not taken, and the window says so.
+	p, _ := signIn("1.0.0", keys)
+	p.until("the version of the host", func(v clientapp.View) bool { return v.UpdateBlocked })
+	untouched("a program without a signature")
+	signOut(p)
+
+	// Signed, but not with a key that this program knows: downloaded, refused, and not asked for again soon.
+	if err := os.Remove(offered); err != nil {
 		t.Fatal(err)
 	}
-	p.done("connect")
-	if err := p.app.SignIn(userID, "alice-secret", ""); err != nil {
+	if err := update.SignFile(built, offered, "1.6.0", key); err != nil {
 		t.Fatal(err)
 	}
-	p.done("sign-in")
+	p, store := signIn("1.0.0", update.ReleaseKeys())
+	p.until("the refusal of the program", func(clientapp.View) bool { return store.Get().UpdateVersion == "1.6.0" })
+	untouched("a program signed with another key")
+	if _, err := os.Stat(update.StagedPath(exe)); err == nil {
+		t.Fatal("the refused program was left on the disk")
+	}
+	signOut(p)
+
+	// A newer program than the one of its host stays as it is.
+	p, _ = signIn("1.7.0", keys)
+	if v := p.until("the version of the host", func(v clientapp.View) bool { return v.Status.HostVersion == "1.6.0" }); v.UpdateBlocked {
+		t.Fatal("a program that is newer than its host asks for another one")
+	}
+	p.app.Refresh()
+	time.Sleep(300 * time.Millisecond)
+	untouched("an older host")
+	signOut(p)
+
+	// The signed release of the host, over http.
+	_, store = signIn("1.0.0", keys)
 	deadline := time.Now().Add(20 * time.Second)
 	for restarts.Load() == 0 {
 		if time.Now().After(deadline) {
@@ -385,29 +427,29 @@ func TestTheProgramOnAComputerTakesTheVersionOfItsHost(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	got, err := os.ReadFile(exe)
-	if err != nil || string(got) != "the program of the host" {
+	if err != nil || !strings.HasPrefix(string(got), "the program of the host") || update.VerifyFile(exe, "1.6.0", keys) != nil {
 		t.Fatalf("the program after the update = %q, %v", got, err)
 	}
 	kept, err := os.ReadFile(update.PreviousPath(exe, "1.0.0"))
 	if err != nil || string(kept) != "the old program" {
 		t.Fatalf("the program before the update was not kept: %q, %v", kept, err)
 	}
-	if s := store.Get(); s.UpdateVersion != "1.4.0" {
+	if s := store.Get(); s.UpdateVersion != "1.6.0" {
 		t.Fatalf("the settings do not know of the update: %+v", s)
 	}
 	// The same version is not put in place again soon, even if the program still says the old one.
-	src := clientapp.SelfUpdate(store, exe, "1.0.0")
-	if err := src(context.Background(), fakeSource{}, "1.4.0"); err != nil {
+	src := clientapp.SelfUpdate(store, exe, "1.0.0", keys)
+	if err := src(context.Background(), fakeSource{}, "1.6.0"); err != nil {
 		t.Fatalf("the same version again = %v; want nothing done", err)
 	}
 }
 
-// fakeSource offers a program of the version 1.4.0, as the host of the test does, that must not be downloaded.
+// fakeSource offers a program of the version 1.6.0, as the host of the test does, that must not be downloaded.
 type fakeSource struct{}
 
 func (fakeSource) Address() string { return "fake" }
 func (fakeSource) Manifest(context.Context) (update.Manifest, error) {
-	return update.Manifest{LatestVersion: "1.4.0", SHA256: strings.Repeat("0", 64), Size: 1, PackageURL: "x"}, nil
+	return update.Manifest{LatestVersion: "1.6.0", SHA256: strings.Repeat("0", 64), Size: 1, PackageURL: "x"}, nil
 }
 func (fakeSource) Open(context.Context, update.Manifest) (io.ReadCloser, int64, error) {
 	return nil, 0, errors.New("not to be downloaded")

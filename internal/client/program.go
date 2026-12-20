@@ -1,12 +1,10 @@
 package client
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 
 	"timevault/internal/clientapi"
@@ -42,20 +40,9 @@ func (p ProgramSource) Manifest(ctx context.Context) (update.Manifest, error) {
 
 // Open downloads the program.
 func (p ProgramSource) Open(ctx context.Context, m update.Manifest) (io.ReadCloser, int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.Conn.Base, "/")+clientapi.Path+clientapi.OpProgramDownload,
-		bytes.NewReader([]byte("{}")))
+	resp, err := p.Conn.send(ctx, clientapi.OpProgramDownload, "application/json", []byte("{}"), nil)
 	if err != nil {
 		return nil, 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+p.Conn.Token)
-	resp, err := p.Conn.http().Do(req)
-	if err != nil {
-		return nil, 0, fmt.Errorf("client: download the program: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
-		return nil, 0, apiError(resp)
 	}
 	if got := resp.Header.Get("X-Content-SHA256"); got != "" && !strings.EqualFold(got, m.SHA256) {
 		resp.Body.Close()

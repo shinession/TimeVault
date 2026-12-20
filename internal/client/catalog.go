@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 
 	"timevault/internal/backup"
 	"timevault/internal/catalog"
@@ -13,8 +16,8 @@ import (
 	"timevault/internal/restore"
 )
 
-// ErrNotOnClient: that work of the catalog is the host's (the deletion of old versions and of content, the
-// verification of content kept on the host), not the computer's.
+// ErrNotOnClient: that work is the host's (the deletion of old versions, and the deletion and the verification of content kept
+// on the host), not the computer's.
 var ErrNotOnClient = errors.New("client: that is done by the host, not on the computer")
 
 // Catalog is the catalog of the computer as the backup engine sees it while the computer runs a job: every operation is a
@@ -35,6 +38,11 @@ func NewCatalog(conn *Conn, job, source int64) *Catalog {
 }
 
 func (c *Catalog) req() clientapi.CatalogRequest { return clientapi.CatalogRequest{Job: c.job} }
+
+// write is req for a call that writes, with a name by which the host knows it when it is sent again.
+func (c *Catalog) write() clientapi.CatalogRequest {
+	return clientapi.CatalogRequest{Job: c.job, Call: newCall()}
+}
 
 func (c *Catalog) checkSource(id int64) error {
 	if id != c.source {
@@ -107,38 +115,93 @@ func (c *Catalog) ChildrenAt(ctx context.Context, parent int64, seq int) (map[st
 	return out, c.conn.Call(ctx, clientapi.OpCatalogChildren, r, &out)
 }
 
-// WalkAt reads the lines that the host streams and gives every entry to fn. A walk that the host did not end with its End
-// line was cut off, and is an error.
+// WalkAt gives every entry that the host streams to fn. The walk is read to its end first, into a temporary file, and again
+// when it broke: fn may take hours (a restore writes the files from it), and neither the host nor a proxy keeps an answer open
+// that long.
 func (c *Catalog) WalkAt(ctx context.Context, parent int64, seq int, rel string, fn catalog.WalkFunc) error {
+	f, err := os.CreateTemp("", "timevault-walk-*")
+	if err != nil {
+		return fmt.Errorf("client: keep the list of the folder: %w", err)
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
 	r := c.req()
 	r.Parent, r.Seq, r.Rel = parent, seq, rel
-	resp, err := c.conn.post(ctx, clientapi.OpCatalogWalk, r)
+	if err := c.conn.retry(ctx, func() error {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+		return c.keepWalk(ctx, r, f)
+	}); err != nil {
+		return err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return eachLine(f, func(line clientapi.CatalogWalkLine) error {
+		if line.Entry == nil {
+			return nil
+		}
+		return fn(line.Rel, *line.Entry)
+	})
+}
+
+// keepWalk copies the lines of a walk to w. A walk that the host did not end with its End line was cut off, and is an error.
+func (c *Catalog) keepWalk(ctx context.Context, r clientapi.CatalogRequest, w io.Writer) error {
+	s, err := c.conn.open(ctx, clientapi.OpCatalogWalk, r, nil)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	sc := bufio.NewScanner(resp.Body)
+	defer s.Close()
+	out := bufio.NewWriterSize(w, 256<<10)
+	ended := false
+	enc := json.NewEncoder(out)
+	err = eachLine(s, func(line clientapi.CatalogWalkLine) error {
+		switch {
+		case line.Error != nil:
+			status := http.StatusOK
+			if line.Error.Key == clientapi.ErrInternal {
+				status = http.StatusInternalServerError
+			}
+			return &APIError{Status: status, Key: line.Error.Key, Message: line.Error.Message}
+		case line.End:
+			ended = true
+			return nil
+		}
+		return enc.Encode(line)
+	})
+	switch {
+	case err != nil:
+		return err
+	case !ended:
+		return fmt.Errorf("the list of the folder: %w", errCutOff)
+	}
+	return out.Flush()
+}
+
+// eachLine gives every line of a walk to fn.
+func eachLine(r io.Reader, fn func(clientapi.CatalogWalkLine) error) error {
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
 		var line clientapi.CatalogWalkLine
 		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
-			return fmt.Errorf("client: a line of the walk is not what it should be: %w", err)
+			// The last line of an answer that broke off is not whole.
+			return fmt.Errorf("%w: a line of the list of the folder cannot be read: %v", errCutOff, err)
 		}
-		switch {
-		case line.Error != nil:
-			return &APIError{Status: resp.StatusCode, Key: line.Error.Key, Message: line.Error.Message}
-		case line.End:
-			return nil
-		case line.Entry != nil:
-			if err := fn(line.Rel, *line.Entry); err != nil {
-				return err
-			}
+		if err := fn(line); err != nil {
+			return err
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return fmt.Errorf("client: read the walk: %w", err)
+		return fmt.Errorf("client: read the list of the folder: %w", err)
 	}
-	return errors.New("client: the walk was cut off before its end")
+	return nil
 }
 
 func (c *Catalog) BeginPoint(ctx context.Context, lock *catalog.SourceLock) (catalog.Point, int, error) {
@@ -146,7 +209,7 @@ func (c *Catalog) BeginPoint(ctx context.Context, lock *catalog.SourceLock) (cat
 		return catalog.Point{}, 0, err
 	}
 	var a clientapi.CatalogBeginAnswer
-	err := c.conn.Call(ctx, clientapi.OpCatalogBegin, c.req(), &a)
+	err := c.conn.Call(ctx, clientapi.OpCatalogBegin, c.write(), &a)
 	return a.Point, a.PrevSeq, err
 }
 
@@ -156,7 +219,7 @@ func (c *Catalog) ApplyDir(ctx context.Context, p catalog.Point, prevSeq int, pa
 	res := catalog.ApplyResult{NodeIDs: map[string]int64{}}
 	const n = clientapi.MaxApplyChanges
 	for i := 0; i < len(changes) || i < len(objects); i += n {
-		r := c.req()
+		r := c.write()
 		r.PointID, r.PrevSeq, r.Parent = p.ID, prevSeq, parent
 		r.Changes, r.Objects = changes[min(i, len(changes)):min(i+n, len(changes))], objects[min(i, len(objects)):min(i+n, len(objects))]
 		var part catalog.ApplyResult
@@ -172,36 +235,63 @@ func (c *Catalog) ApplyDir(ctx context.Context, p catalog.Point, prevSeq int, pa
 }
 
 func (c *Catalog) CommitPoint(ctx context.Context, _ *catalog.SourceLock, p catalog.Point, st catalog.Stats, manifest []byte) error {
-	r := c.req()
+	r := c.write()
 	r.PointID, r.Stats, r.Manifest = p.ID, &st, manifest
 	return c.conn.Call(ctx, clientapi.OpCatalogCommit, r, nil)
 }
 
 func (c *Catalog) FailPoint(ctx context.Context, _ *catalog.SourceLock, p catalog.Point, state, reason string) error {
-	r := c.req()
+	r := c.write()
 	r.PointID, r.State, r.Reason = p.ID, state, reason
 	return c.conn.Call(ctx, clientapi.OpCatalogFail, r, nil)
 }
 
 func (c *Catalog) DiscardPoint(ctx context.Context, _ *catalog.SourceLock, p catalog.Point) error {
-	r := c.req()
+	r := c.write()
 	r.PointID = p.ID
 	return c.conn.Call(ctx, clientapi.OpCatalogDiscard, r, nil)
 }
 
+// What follows is for the jobs on the computer's own shared folder: its verification and its cleanup.
+
+func (c *Catalog) ComputeManifest(ctx context.Context, sourceID int64, seq int) ([]byte, error) {
+	if err := c.checkSource(sourceID); err != nil {
+		return nil, err
+	}
+	r := c.req()
+	r.Seq = seq
+	var a clientapi.CatalogManifestAnswer
+	err := c.conn.Call(ctx, clientapi.OpCatalogManifest, r, &a)
+	return a.Manifest, err
+}
+
+func (c *Catalog) SetVerification(ctx context.Context, pointID int64, status string) error {
+	r := c.req()
+	r.PointID, r.State = pointID, status
+	return c.conn.Call(ctx, clientapi.OpCatalogVerified, r, nil)
+}
+
+func (c *Catalog) UnreferencedObjects(ctx context.Context, after []byte, limit int) ([]catalog.ObjectRef, error) {
+	r := c.req()
+	r.Hash, r.Limit = after, limit
+	var out []catalog.ObjectRef
+	err := c.conn.Call(ctx, clientapi.OpCatalogUnreferenced, r, &out)
+	return out, err
+}
+
+func (c *Catalog) ForgetObject(ctx context.Context, sha []byte) (bool, error) {
+	r := c.req()
+	r.Hash = sha
+	var a clientapi.CatalogForgetAnswer
+	err := c.conn.Call(ctx, clientapi.OpCatalogForget, r, &a)
+	return a.Forgotten, err
+}
+
 // The rest is the host's work.
 
-func (c *Catalog) ComputeManifest(context.Context, int64, int) ([]byte, error) {
-	return nil, ErrNotOnClient
-}
-func (c *Catalog) SetVerification(context.Context, int64, string) error { return ErrNotOnClient }
 func (c *Catalog) PruneVersions(context.Context, *catalog.SourceLock, catalog.PruneOptions) (catalog.PruneResult, error) {
 	return catalog.PruneResult{}, ErrNotOnClient
 }
 func (c *Catalog) ExpireDeleted(context.Context, *catalog.SourceLock, catalog.ExpireOptions) (catalog.ExpireResult, error) {
 	return catalog.ExpireResult{}, ErrNotOnClient
 }
-func (c *Catalog) UnreferencedObjects(context.Context, []byte, int) ([]catalog.ObjectRef, error) {
-	return nil, ErrNotOnClient
-}
-func (c *Catalog) ForgetObject(context.Context, []byte) (bool, error) { return false, ErrNotOnClient }

@@ -49,7 +49,11 @@
         <input type="hidden" name="rehash" value="1">
         <button class="tv-btn" type="submit"{{if .Active}} disabled{{end}} title="{{$.T "backups.rehash_hint"}}">{{$.T "backups.run_rehash"}}</button>
       </form>
-      {{else if and .SignInToBackup .Enabled}}
+      {{end}}
+      {{if .CanShare}}
+      <a class="tv-btn" href="{{url "/clients/share" "server" $.Data.Server "source" .ID}}">{{template "icon" "user"}} {{if .Shared}}{{$.T "clients.share_n" .Shared}}{{else}}{{$.T "clients.share"}}{{end}}</a>
+      {{end}}
+      {{if and .SignInToBackup .Enabled (not .CanBackup)}}
       <a class="tv-btn tv-btn-small" data-no-boost href="{{url "/login" "next" $.RequestURI}}">{{template "icon" "user"}} {{$.T "backups.sign_in_to_run"}}</a>
       {{end}}
     </div>
@@ -96,13 +100,13 @@
           <td class="num">{{if .SkippedCount}}<span class="tv-chip tv-chip-warn">{{.SkippedCount}}</span>{{else}}0{{end}}</td>
           <td>{{if eq .State "committed"}}<span class="tv-chip tv-chip-{{.Verification}}">{{$.VerifyLabel .Verification}}</span>{{if .Partial}} <span class="tv-chip tv-chip-warn" title="{{$.T "points.partial_hint"}}">{{$.T "points.partial"}}</span>{{end}}{{else}}-{{end}}</td>
           <td class="tv-actions">
-            {{/* A verification runs on this server only: the folders of a computer are not verified from the pages. */}}
-            {{if and (eq .State "committed") $card.CanBackup (not $.ScopeActs)}}
+            {{if and (eq .State "committed") $card.CanBackup}}
             <a class="tv-btn tv-btn-small tv-btn-ghost" href="{{url "/history" "source" .SourceID "server" $.Scope "point" .ID}}">{{$.T "points.browse"}}</a>
             <form method="post" action="{{url "/backups/verify"}}" class="tv-inline-form">
               {{template "csrf" $}}
               <input type="hidden" name="source_id" value="{{.SourceID}}">
               <input type="hidden" name="point_id" value="{{.ID}}">
+              {{if $.Data.Server}}<input type="hidden" name="server" value="{{$.Data.Server}}">{{end}}
               <input type="hidden" name="deep" value="1">
               <button class="tv-btn tv-btn-small" type="submit" title="{{$.T "points.verify_hint"}}"{{if not $verifyTagged}} {{$.Tour "backups.verify"}}{{$verifyTagged = true}}{{end}}>{{template "icon" "check"}} {{$.T "points.verify"}}</button>
             </form>

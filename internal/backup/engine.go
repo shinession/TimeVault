@@ -16,6 +16,7 @@ import (
 
 	"timevault/internal/catalog"
 	"timevault/internal/pathutil"
+	"timevault/internal/platform"
 	"timevault/internal/repository"
 )
 
@@ -35,6 +36,13 @@ type Config struct {
 	// Protected are folders that must never be backed up, normally the
 	// repository and the restore root.
 	Protected []string
+	// SkipCloudOnly leaves out the files that a cloud service such as OneDrive keeps elsewhere and shows here: reading them
+	// would download them all. A file that was backed up before it went to the cloud keeps its version. The program on a
+	// person's computer sets it; a server reads every file, as it always did.
+	SkipCloudOnly bool
+	// CommitTimeout is how long the last step of a backup may take, which a canceled job does not interrupt; 0 means a minute.
+	// The program on a person's computer gives it the time that a broken connection may take to come back.
+	CommitTimeout time.Duration
 	// Snapshot gives a frozen view of the folder root for the time of a backup; nil reads the live file system. When it
 	// fails the backup reads the live file system and says so.
 	Snapshot func(ctx context.Context, root string) (Snapshot, error)
@@ -48,6 +56,10 @@ type Engine struct {
 	hashWorkers int
 	protected   []string
 	snapshot    func(ctx context.Context, root string) (Snapshot, error)
+	skipCloud   bool
+	commitLimit time.Duration
+	// attrsOf tells the attributes of a file; tests replace it, because they cannot make a file that is only in the cloud.
+	attrsOf func(os.FileInfo) uint32
 	// gate keeps backups and the deletion of repository objects apart.
 	gate Gate
 	// sweepBudget is how long one sweep may run, and sweepBatch how many objects it asks the catalog for at a
@@ -71,7 +83,12 @@ func New(cfg Config) *Engine {
 	if workers < 1 {
 		workers = 4
 	}
-	return &Engine{cat: cfg.Catalog, repo: cfg.Repository, log: log, hashWorkers: workers, protected: cfg.Protected, snapshot: cfg.Snapshot,
+	commitLimit := cfg.CommitTimeout
+	if commitLimit <= 0 {
+		commitLimit = commitTimeout
+	}
+	return &Engine{cat: cfg.Catalog, commitLimit: commitLimit, repo: cfg.Repository, log: log, hashWorkers: workers, protected: cfg.Protected, snapshot: cfg.Snapshot,
+		skipCloud: cfg.SkipCloudOnly, attrsOf: platform.FileAttributes,
 		sweepBudget: defaultSweepBudget, sweepBatch: defaultSweepBatch, now: time.Now}
 }
 
@@ -180,7 +197,7 @@ func (e *Engine) Run(ctx context.Context, sourceID int64, opts RunOptions, rep R
 	rep.Phase(PhaseCommitted)
 	// The point is committed and visible. A cancellation that arrives now must not
 	// turn that success into an error, so reading it back ignores the job's context.
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.commitLimit)
 	defer cancel()
 	return e.cat.GetPoint(readCtx, point.ID)
 }
@@ -250,7 +267,7 @@ func (e *Engine) build(ctx context.Context, lock *catalog.SourceLock, src catalo
 	}
 	// The commit is one statement; once it is issued it is not abandoned, because a
 	// cancellation in the middle would leave the outcome in doubt.
-	commitCtx, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+	commitCtx, cancelCommit := context.WithTimeout(context.WithoutCancel(ctx), e.commitLimit)
 	defer cancelCommit()
 	if err := e.cat.CommitPoint(commitCtx, lock, point, sc.stats, sc.manifest.Sum()); err != nil {
 		return err
@@ -297,7 +314,7 @@ func (e *Engine) discardIfUnchanged(ctx context.Context, lock *catalog.SourceLoc
 		return nil
 	}
 	// Like the commit, the cleanup is not abandoned halfway by a cancellation.
-	discardCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
+	discardCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.commitLimit)
 	defer cancel()
 	if err := e.cat.DiscardPoint(discardCtx, lock, point); err != nil {
 		return err

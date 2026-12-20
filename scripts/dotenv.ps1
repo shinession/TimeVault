@@ -34,7 +34,7 @@ function Write-DotEnvInfo([string]$Message) { Write-Host $Message }
 # Variables that say where a tool is installed. The service never reads them, so a value in the
 # terminal is not a setting that could contradict .env and is left alone, as are TIMEVAULT_TEST_*
 # (read by go test only).
-$DotEnvToolVariables = @('TIMEVAULT_GO_ROOT', 'TIMEVAULT_PG_BIN')
+$DotEnvToolVariables = @('TIMEVAULT_GO_ROOT', 'TIMEVAULT_PG_BIN', 'TIMEVAULT_RELEASE_KEY')
 
 # The comment that goes above a key when a script adds it, so the file explains itself.
 $DotEnvNotes = @{
@@ -47,6 +47,7 @@ $DotEnvNotes = @{
     'TIMEVAULT_SESSION_KEY'         = @('Signs the session cookies (base64 of 32 random bytes). With it, sessions survive a restart.')
     'TIMEVAULT_REDIS_URL'           = @('User directory of the company accounts (the app_user_* hashes in Redis).')
     'TIMEVAULT_LISTEN_ADDR'         = @('Listen address. Other computers need a TLS reverse proxy and TIMEVAULT_ALLOW_NON_LOOPBACK=true as well.')
+    'TIMEVAULT_RELEASE_KEY'         = @('Development scripts only: the file of the key that signs the releases (scripts\release.ps1). Keep it out of this repository.')
     'TIMEVAULT_GO_ROOT'            = @('Development scripts only: the folder that contains bin\go.exe.')
     'TIMEVAULT_PG_BIN'              = @('Development scripts only: the PostgreSQL bin folder (pg_ctl.exe, psql.exe).')
 }

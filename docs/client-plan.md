@@ -2,7 +2,9 @@
 
 # The client for people's computers: plan and state of the work
 
-## 1. State on 2026-12-20: continued at a second computer
+## 1. State on 2026-12-20: 1.5.1, after a review on the first computer
+
+**Newest:** version 1.5.1 repairs what a review of 1.5.0 found (section 3.9). It was made and tested on the first computer; what follows below is the state of 1.5.0 as it was written at the second one.
 
 The work was paused on 2026-12-20 and goes on at another computer, because the security software of the first one ended the programs twice while tests ran (section 6). It starts from version 1.3.0 (commit `1d260ef`).
 
@@ -167,6 +169,22 @@ As built (1.5.0):
 - **Through the host.** Another server of the group asks the host with the signed server-to-server API, with the operations `client-live` and `client-search` (not a field of `live`: a 1.4.0 host would ignore the field and answer with a folder of its own of the same number). The host decides about the person of the call itself (`loadSourceAt`). Both servers need their cluster key.
 - Not built: the presence of the content of a computer whose content is in its own shared folder, and the state of a restore destination (the preview still plans from the catalog alone).
 
+### 3.9 Version 1.5.1
+
+On 2026-12-20 the owner had 1.5.0 reviewed on the first computer, against the seven decisions, before it was given to anybody. What was found was repaired there (the owner's word: not on another computer any more, and without VSS). The faults themselves are in [changelog.md](./changelog.md); this is how the design changed:
+
+- **Decision 1, "unless the person gives them access":** nothing could give it. The owner does now, on the pages of the host (`internal/server/pages_share.go`, `host.SetAccess`): Browse or Back up for a folder, to accounts or to everybody who is signed in, never to guests, and never Full. A restore onto the computer needs Back up there (`actions.restoreLevel`). `Page.ShowPhysical` shows the real folders of a computer to its owner only.
+- **Decision 2:** a restore runs from a folder that is switched off (`Host.ClaimCall`), because that is what a take-over leaves.
+- **Decision 6:** the content in a computer's own shared folder is cleaned (`Host.queueSweep`, a job `prune` for the computer) and verified there; the content on the host is verified by the host (`internal/host/verify.go`).
+- **The network comes and goes.** `client.Conn` tries the calls of a job again (`RetryFor`, two thirds of `ReportWithin`, which went from 2 to 30 minutes). Writes of the catalog, claims, items and finishes are recognised when they are sent again. Streams (`client.stream`) have no limit for the whole, only for silence. The walk of a restore is read to its end before the first file is written. `Runner.tryAgain` tries a failed scheduled backup again soon.
+- **A computer that starts again says that it runs nothing** (`SyncRequest.Idle`), so its lost job ends at once; a job canceled on the pages ends at once when the computer is silent.
+- **What an interrupted backup stored stays for a week** (`sweepView`); without room (`quota`, `no_space`) it is given back at once, and the next try waits a day.
+- **Updates:** signed releases instead of https only ([ADR 0023](./adr/0023-signed-releases.md)).
+- **The held request** (`listen`) stays instead of a WebSocket: the owner was told, and the delay is the same.
+- **Files that are only in the cloud** are left out by `backup.Config.SkipCloudOnly`, not only with a snapshot. A server reads every file, as before.
+
+Not done: the settings of a folder of a computer from the pages (only who may see it), `children` sending a part of the tree ahead, and the backup of a whole user profile while the restore folder is inside it (the host refuses the overlap; the restore folder has to be moved first).
+
 ## 4. What is done
 
 Every test needs PostgreSQL except those of `internal/chunk`, `internal/repository` and `internal/vss`.
@@ -246,7 +264,9 @@ What to do:
 
 # 个人电脑客户端：计划与进展
 
-## 1. 2026-12-20 的状态：已在第二台电脑上继续
+## 1. 2026-12-20 的状态：1.5.1，在第一台电脑上检查之后
+
+**最新：** 1.5.1 版修复了检查 1.5.0 时发现的问题（见第 3.9 节）。它是在第一台电脑上完成并测试的；下面是在第二台电脑上写下的 1.5.0 的状态。
 
 这项工作于 2026-12-20 暂停，将换一台电脑继续，因为第一台电脑的安全软件在运行测试时两次结束了相关程序（见第 6 节）。起点是 1.3.0 版（提交 `1d260ef`）。
 
@@ -410,6 +430,22 @@ What to do:
 - **立即备份。** 在页面上为电脑排队备份或恢复时会唤醒它：监听以 `wake` 结束，电脑立即同步，并在一秒内开始任务，而不是在 15 秒之内。
 - **通过主机。** 组内的其他服务器用带签名的服务器间 API 询问主机，使用操作 `client-live` 和 `client-search`（而不是 `live` 的一个字段：1.4.0 的主机会忽略该字段，并以它自己编号相同的文件夹作答）。主机自行判断调用中的人员（`loadSourceAt`）。两台服务器都需要自己的集群密钥。
 - 尚未实现：内容存放在自己共享文件夹中的电脑的内容是否存在，以及恢复目标位置的状态（预览仍然只根据目录库规划）。
+
+### 3.9 1.5.1 版
+
+2026-12-20，负责人让人在第一台电脑上对照七个决定检查了 1.5.0，当时它还没有交给任何人使用。发现的问题都在那台电脑上修复（负责人的决定：不再去别的电脑上做，也不启用 VSS）。错误本身列在 [changelog.md](./changelog.md) 中；设计上的变化如下：
+
+- **决定 1 中的"除非本人授权"：** 原来没有任何地方可以授权。现在所有者可以在主机的页面上授权（`internal/server/pages_share.go`、`host.SetAccess`）：为某个文件夹授予"浏览"或"备份"，对象是账号或所有已登录的人，不能是访客，也不能授予"完全控制"。恢复到这台电脑需要"备份"权限（`actions.restoreLevel`）。`Page.ShowPhysical` 只向所有者显示电脑的真实文件夹。
+- **决定 2：** 已关闭的文件夹也可以恢复（`Host.ClaimCall`），因为接管之后文件夹就是关闭的。
+- **决定 6：** 电脑自己共享文件夹中的内容由电脑清理（`Host.queueSweep`，给电脑的 `prune` 任务）和校验；主机上的内容由主机校验（`internal/host/verify.go`）。
+- **网络时断时续。** `client.Conn` 会重发任务的调用（`RetryFor`，`ReportWithin` 的三分之二，后者从 2 分钟改为 30 分钟）。重发的目录库写操作、领取、恢复项和结束都能被识别。流（`client.stream`）没有整体时限，只限制沉默的时间。恢复所用的目录清单会先完整读取，再写第一个文件。`Runner.tryAgain` 会尽快重试失败的计划备份。
+- **重新启动的电脑会说明自己没有在运行任务**（`SyncRequest.Idle`），所以它丢失的任务会立即结束；在页面上取消的任务，如果电脑没有应答，也会立即结束。
+- **被中断的备份已存的内容保留一周**（`sweepView`）；空间不足（`quota`、`no_space`）时会立即归还，下一次重试在一天之后。
+- **更新：** 用带签名的发布版本代替"仅限 https"（[ADR 0023](./adr/0023-signed-releases.md)）。
+- **挂起的请求**（`listen`）继续代替 WebSocket：已告知负责人，延迟相同。
+- **仅在云端的文件**由 `backup.Config.SkipCloudOnly` 跳过，不再只在使用快照时跳过。服务器仍像以前一样读取每个文件。
+
+尚未完成：在页面上修改电脑文件夹的设置（只能设置谁可以看到它）、`children` 预先发送一部分目录树，以及恢复文件夹位于用户配置文件夹之内时备份整个用户配置文件夹（主机会拒绝这种重叠，需要先移动恢复文件夹）。
 
 ## 4. 已完成的部分
 

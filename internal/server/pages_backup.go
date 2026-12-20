@@ -90,8 +90,12 @@ type sourceCard struct {
 	// visitor who has not signed in is offered the sign-in for it, because an account could.
 	CanBackup      bool
 	SignInToBackup bool
-	Active         *jobView
-	Attempts       []catalog.Point
+	// CanShare says that the visitor owns the computer of the folder and may say here who else sees it; Shared is how many
+	// people and groups do.
+	CanShare bool
+	Shared   int
+	Active   *jobView
+	Attempts []catalog.Point
 	// Minutes is the interval of the schedule; 0 when there is none.
 	Minutes int
 	// NextRun is when the schedule starts the next backup; nil without a schedule or when the source is switched off.
@@ -164,6 +168,10 @@ func (s *Server) backupsData(r *http.Request, sess auth.Session, rc reach) (*bac
 		card.Level = levelAt(sess, rc, src.Source)
 		// Nothing is started on another server from here in this version.
 		card.CanBackup = (rc.local() || s.hostsClient(rc)) && card.Level >= access.Backup
+		// The owner of a computer decides on its host who else may see a folder.
+		if card.CanShare = s.hostsClient(rc) && ownerOf(sess, rc.client()); card.CanShare {
+			card.Shared = len(src.Access)
+		}
 		card.SignInToBackup = rc.local() && !signedIn && src.Access.OffersAccounts(access.Backup)
 		if src.ScheduleMinutes != nil {
 			card.Minutes = *src.ScheduleMinutes
@@ -186,7 +194,7 @@ func (s *Server) handleBackups(w http.ResponseWriter, r *http.Request, sess auth
 	}
 	d.Tabs, d.TabsPath = s.scopeTabs(r.Context(), rc), "/backups"
 	p := s.newPage(r, sess, "backups.title", "backups")
-	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
+	s.scopePage(p, sess, rc)
 	p.Data = d
 	s.render(w, r, "backups", http.StatusOK, p)
 }
@@ -229,11 +237,18 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request, sess auth.
 		s.fail(w, r, http.StatusBadRequest, "errors.generic")
 		return
 	}
-	src, ok := s.source(w, r, sess, intParam(r, "source_id"), access.Backup)
-	if !ok {
+	act, err := s.actionsFor(r, sess)
+	if err != nil {
+		s.handleErr(w, r, err)
 		return
 	}
-	job, created, err := s.svc.StartVerify(r.Context(), s.actor(r, sess), src.ID, intParam(r, "point_id"), r.PostFormValue("deep") != "")
+	id := intParam(r, "source_id")
+	src, err := act.source(r.Context(), sess, id, access.Backup)
+	if err != nil {
+		s.folderRefused(w, r, sess, id, access.Backup, err)
+		return
+	}
+	job, created, err := act.startVerify(r.Context(), s.actor(r, sess), src.ID, intParam(r, "point_id"), r.PostFormValue("deep") != "")
 	if err != nil {
 		s.handleErr(w, r, err)
 		return
@@ -243,7 +258,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request, sess auth.
 	} else {
 		s.setFlash(w, "info", "flash.verify_already")
 	}
-	http.Redirect(w, r, "/jobs/"+strconv.FormatInt(job.ID, 10), http.StatusSeeOther)
+	http.Redirect(w, r, buildURL("/jobs/"+strconv.FormatInt(job.ID, 10), "server", act.rc.name), http.StatusSeeOther)
 }
 
 // --- Job page -----------------------------------------------------------------------------
@@ -348,7 +363,7 @@ func (s *Server) handleJob(w http.ResponseWriter, r *http.Request, sess auth.Ses
 		}
 	}
 	p := s.newPage(r, sess, "job.title", "backups")
-	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
+	s.scopePage(p, sess, rc)
 	p.Data = d
 	s.render(w, r, "job", http.StatusOK, p)
 }

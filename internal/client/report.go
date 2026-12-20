@@ -17,6 +17,9 @@ import (
 const (
 	reportEvents     = 100
 	reportMessageMax = 2000
+	// keepEvents is the most lines that wait while the host cannot be reached, and reportTimeout how long one report may take.
+	keepEvents    = 2000
+	reportTimeout = 30 * time.Second
 	// DefaultReportEvery is how often a JobReporter sends what it gathered; the host ends a job that is not reported for
 	// two minutes.
 	DefaultReportEvery = 5 * time.Second
@@ -24,11 +27,16 @@ const (
 
 // JobReporter is the backup.Reporter of a job that the computer runs: it gathers the phase, the progress and the lines of
 // the log and sends them with jobs/report every Every, when 100 lines wait, and on Flush. The engine calls it without a
-// context and does not look at errors, so the last error of a report is kept for Err.
+// context and does not look at errors, so the last error of a report is kept for Err. A report is tried once: when the host is
+// not reached, its lines wait for the next one.
 type JobReporter struct {
 	conn  *Conn
 	job   int64
 	every time.Duration
+	ctx   context.Context
+
+	// sending keeps the reports in order.
+	sending sync.Mutex
 
 	mu       sync.Mutex
 	phase    string
@@ -45,12 +53,14 @@ type JobReporter struct {
 
 var _ backup.Reporter = (*JobReporter)(nil)
 
-// NewJobReporter reports the job of a computer; every of 0 means DefaultReportEvery.
-func NewJobReporter(conn *Conn, job int64, every time.Duration) *JobReporter {
+// NewJobReporter reports the job of a computer until ctx ends; every of 0 means DefaultReportEvery.
+func NewJobReporter(ctx context.Context, conn *Conn, job int64, every time.Duration) *JobReporter {
 	if every <= 0 {
 		every = DefaultReportEvery
 	}
-	return &JobReporter{conn: conn, job: job, every: every, last: time.Now()}
+	once := *conn
+	once.RetryFor = 0
+	return &JobReporter{conn: &once, job: job, every: every, ctx: ctx, last: time.Now()}
 }
 
 func (r *JobReporter) Phase(name string) {
@@ -95,10 +105,10 @@ func (r *JobReporter) Event(level, message string) {
 	}
 	r.mu.Lock()
 	r.events = append(r.events, clientapi.JobEvent{Level: level, Message: message})
-	full := len(r.events) >= reportEvents
+	full := len(r.events)%reportEvents == 0
 	r.mu.Unlock()
 	if full {
-		_ = r.Flush(context.Background())
+		_ = r.Flush(r.ctx)
 		return
 	}
 	r.maybeFlush()
@@ -109,29 +119,55 @@ func (r *JobReporter) maybeFlush() {
 	due := time.Since(r.last) >= r.every
 	r.mu.Unlock()
 	if due {
-		_ = r.Flush(context.Background())
+		_ = r.Flush(r.ctx)
 	}
 }
 
 // Flush sends what was gathered since the last report; a report with nothing new still tells the host that the computer
 // is there.
 func (r *JobReporter) Flush(ctx context.Context) error {
-	r.mu.Lock()
-	req := clientapi.JobReportRequest{ID: r.job, Phase: r.phase, Events: r.events}
-	if r.progress != nil {
-		if raw, err := json.Marshal(r.progress); err == nil {
-			req.Progress = raw
+	r.sending.Lock()
+	defer r.sending.Unlock()
+	for {
+		r.mu.Lock()
+		n := min(len(r.events), reportEvents)
+		phase, progress, events := r.phase, r.progress, r.events[:n:n]
+		r.phase, r.progress, r.events, r.last = "", nil, r.events[n:], time.Now()
+		r.mu.Unlock()
+		req := clientapi.JobReportRequest{ID: r.job, Phase: phase, Events: events}
+		if progress != nil {
+			if raw, err := json.Marshal(progress); err == nil {
+				req.Progress = raw
+			}
+		}
+		var a clientapi.JobReportAnswer
+		send, cancel := context.WithTimeout(ctx, reportTimeout)
+		err := r.conn.Call(send, clientapi.OpJobReport, req, &a)
+		cancel()
+		again, _ := transient(err)
+		r.mu.Lock()
+		r.err = err
+		r.canceled = r.canceled || a.Cancel
+		if again {
+			// The host was not reached: what was to be said waits for the next report, the newest lines first to go when they are
+			// too many.
+			r.events = append(events, r.events...)
+			if len(r.events) > keepEvents {
+				r.events = r.events[:keepEvents]
+			}
+			if r.phase == "" {
+				r.phase = phase
+			}
+			if r.progress == nil {
+				r.progress = progress
+			}
+		}
+		more := err == nil && len(r.events) > 0
+		r.mu.Unlock()
+		if !more {
+			return err
 		}
 	}
-	r.phase, r.progress, r.events, r.last = "", nil, nil, time.Now()
-	r.mu.Unlock()
-	var a clientapi.JobReportAnswer
-	err := r.conn.Call(ctx, clientapi.OpJobReport, req, &a)
-	r.mu.Lock()
-	r.err = err
-	r.canceled = r.canceled || a.Cancel
-	r.mu.Unlock()
-	return err
 }
 
 // Canceled says that somebody stopped the job on the pages: the program stops the job (the context of the engine) and

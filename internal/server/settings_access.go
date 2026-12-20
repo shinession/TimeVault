@@ -54,10 +54,14 @@ type pickerColumn struct {
 	People                      []pickerPerson
 	// Count is how many entries of the level are chosen.
 	Count int
+	// Hint is the text key of what the level allows; empty means the one of the folders of a server.
+	Hint string
 }
 
 type accessPicker struct {
 	Columns []pickerColumn
+	// Hint is the text key of the explanation above the levels; empty means the one of the folders of a server.
+	Hint string
 	// Listed is false when the user directory could not list its accounts: only the accounts that already have
 	// access are shown, and nobody else can be added until it can.
 	Listed bool

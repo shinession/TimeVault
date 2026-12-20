@@ -10,6 +10,7 @@ import (
 	"timevault/internal/backup"
 	"timevault/internal/catalog"
 	"timevault/internal/cluster"
+	"timevault/internal/repository"
 )
 
 // The maintenance of the clients (docs/client-plan.md, 3.5): retention runs on the host, as on a server. After a backup of a
@@ -61,7 +62,7 @@ func (h *Host) Maintain(ctx context.Context) MaintainStats {
 			continue
 		}
 		st.Clients++
-		h.maintainPC(ctx, pc, 0, &st)
+		h.maintainPC(ctx, pc, 0, false, &st)
 	}
 	if st.Versions+st.Objects > 0 || st.Failures > 0 {
 		h.log.Info("the clients were looked after", "clients", st.Clients, "folders", st.Folders, "versions", st.Versions,
@@ -71,8 +72,9 @@ func (h *Host) Maintain(ctx context.Context) MaintainStats {
 }
 
 // maintainPC applies the limits of the folders of a client (only of the folder only, when it is not 0) and sweeps its
-// repository.
-func (h *Host) maintainPC(ctx context.Context, pc cluster.PC, only int64, st *MaintainStats) {
+// repository, or asks the computer to sweep its own shared folder. all also sweeps what a backup that did not finish left a
+// short time ago, which otherwise stays for the next backup to go on with.
+func (h *Host) maintainPC(ctx context.Context, pc cluster.PC, only int64, all bool, st *MaintainStats) {
 	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		h.log.Warn("a client could not be looked after", "client", pc.Name, "error", err)
@@ -102,10 +104,32 @@ func (h *Host) maintainPC(ctx context.Context, pc cluster.PC, only int64, st *Ma
 			st.Versions += versions
 		}
 	}
-	if pc.Storage != cluster.StorageServer {
+	view, err := h.sweepView(ctx, pool, all)
+	if err != nil {
+		h.log.Warn("the backups of a client could not be looked at for its sweep", "client", pc.Name, "error", err)
+		st.Failures++
 		return
 	}
-	objects, bytes, err := h.sweep(ctx, pc, cat)
+	if pc.Storage != cluster.StorageServer {
+		if len(sources) == 0 {
+			return
+		}
+		gone, err := view.UnreferencedObjects(ctx, nil, 1)
+		if err == nil && len(gone) > 0 {
+			// One cleanup serves the whole shared folder, so it always belongs to the first folder of the computer.
+			first := sources[0].ID
+			for _, src := range sources {
+				first = min(first, src.ID)
+			}
+			err = h.queueSweep(ctx, pc, pool, first)
+		}
+		if err != nil {
+			h.log.Warn("the cleanup of the shared folder of a client could not be queued", "client", pc.Name, "error", err)
+			st.Failures++
+		}
+		return
+	}
+	objects, bytes, err := h.sweep(ctx, pc, view, all)
 	switch {
 	case errors.Is(err, backup.ErrSweepBusy):
 		st.Skipped++
@@ -185,8 +209,9 @@ func (h *Host) recordPrune(ctx context.Context, cat *catalog.Store, sourceID int
 
 // sweep removes from the repository of a client what no version refers to any more, with the gate of its sweep held alone
 // (backup.ErrSweepBusy while the computer backs up), and then counts the space of the client again: nothing can be stored
-// meanwhile, so the count is exact, and it takes back what was deleted since.
-func (h *Host) sweep(ctx context.Context, pc cluster.PC, cat *catalog.Store) (objects, bytes int64, err error) {
+// meanwhile, so the count is exact, and it takes back what was deleted since. The count is all it writes to the register: it
+// says nothing about whether the computer is there.
+func (h *Host) sweep(ctx context.Context, pc cluster.PC, cat sweepCatalog, all bool) (objects, bytes int64, err error) {
 	repo, err := h.repoOf(pc)
 	if err != nil {
 		return 0, 0, err
@@ -200,6 +225,14 @@ func (h *Host) sweep(ctx context.Context, pc cluster.PC, cat *catalog.Store) (ob
 		}
 		st, err := eng.SweepObjects(ctx, nil)
 		objects, bytes = objects+st.Objects, bytes+st.Bytes
+		if err == nil && !st.More && all {
+			// The pieces that a backup without room left behind are of no use either.
+			var pieces repository.ChunkSweep
+			if err = repo.MarkChunks(); err == nil {
+				pieces, err = repo.SweepChunks(ctx, 0)
+				bytes += pieces.Bytes
+			}
+		}
 		if err != nil || st.More {
 			gate.Release()
 			if err != nil {
@@ -209,7 +242,7 @@ func (h *Host) sweep(ctx context.Context, pc cluster.PC, cat *catalog.Store) (ob
 		}
 		used, uerr := repo.Usage(ctx)
 		if uerr == nil {
-			_, uerr = h.reg.PCHeartbeat(ctx, pc.Name, cluster.PCReport{Version: pc.Version, UsedBytes: &used})
+			uerr = h.reg.SetPCUsage(ctx, pc.Name, used)
 		}
 		gate.Release()
 		if uerr != nil {
@@ -230,6 +263,6 @@ func (h *Host) sweep(ctx context.Context, pc cluster.PC, cat *catalog.Store) (ob
 func (h *Host) maintainSoon(pc cluster.PC, only int64) {
 	h.background(func(ctx context.Context) {
 		var st MaintainStats
-		h.maintainPC(ctx, pc, only, &st)
+		h.maintainPC(ctx, pc, only, false, &st)
 	})
 }

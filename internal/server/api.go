@@ -872,9 +872,9 @@ func (s *Server) apiRestorePreview(w http.ResponseWriter, r *http.Request, sess 
 		s.handleErr(w, r, err)
 		return
 	}
-	// Whoever may browse a folder may restore from it.
-	if _, err := act.source(r.Context(), sess, body.SourceID, access.Browse); err != nil {
-		s.folderRefused(w, r, sess, body.SourceID, access.Browse, err)
+	// Whoever may browse a folder may restore from it; on a person's computer it takes more (actions.restoreLevel).
+	if _, err := act.source(r.Context(), sess, body.SourceID, act.restoreLevel()); err != nil {
+		s.folderRefused(w, r, sess, body.SourceID, act.restoreLevel(), err)
 		return
 	}
 	plan, token, err := act.previewRestore(r.Context(), s.actor(r, sess), body.request())
@@ -930,8 +930,8 @@ func (s *Server) apiRestoreStart(w http.ResponseWriter, r *http.Request, sess au
 		s.handleErr(w, r, err)
 		return
 	}
-	if _, err := act.source(r.Context(), sess, body.SourceID, access.Browse); err != nil {
-		s.folderRefused(w, r, sess, body.SourceID, access.Browse, err)
+	if _, err := act.source(r.Context(), sess, body.SourceID, act.restoreLevel()); err != nil {
+		s.folderRefused(w, r, sess, body.SourceID, act.restoreLevel(), err)
 		return
 	}
 	job, err := act.startRestore(r.Context(), s.actor(r, sess), body.request(), body.ConfirmationToken, body.IdempotencyKey, body.ConfirmOverwrite)

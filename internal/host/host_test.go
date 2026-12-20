@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -32,6 +33,14 @@ type env struct {
 	host  *host.Host
 	// tag makes the names of the computers of this test its own: the schemas of the clients are in the one database.
 	tag string
+	// schema is the schema of the register.
+	schema string
+}
+
+// setSeen makes a client last heard of some time ago.
+func (e *env) setSeen(name string, ago time.Duration) error {
+	_, err := e.admin.Exec(ctx, `UPDATE `+e.schema+`.servers SET last_seen = now() - make_interval(secs => $2) WHERE name = $1`, name, ago.Seconds())
+	return err
 }
 
 func random(n int) string {
@@ -56,7 +65,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, admin: admin, url: url, reg: cluster.NewRegistry(admin, schema), tag: random(4)}
+	e := &env{t: t, admin: admin, url: url, reg: cluster.NewRegistry(admin, schema), tag: random(4), schema: schema}
 	t.Cleanup(func() {
 		if pcs, err := e.reg.PCs(context.Background(), ""); err == nil {
 			for _, pc := range pcs {

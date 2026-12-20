@@ -1,0 +1,33 @@
+{{define "content"}}
+{{template "flash" .}}
+{{with .Data}}
+<h1 class="tv-page-title">{{template "icon" "user"}} {{$.T "clients.share_title"}}</h1>
+<section class="tv-card">
+  <div class="tv-card-head"><h2>{{template "icon" "folder"}} {{.Source.Name}} <span class="tv-muted tv-small">{{.Computer}}</span></h2></div>
+  <p class="tv-muted tv-path"><code>{{.Source.RootPath}}</code></p>
+  <p class="tv-muted">{{$.T "clients.share_intro"}}</p>
+  {{if .Who}}
+  <div class="tv-access-summary">
+    <ul>
+      {{range .Who}}
+      <li><strong>{{$.LevelLabel .Level}}</strong>
+        {{if .Everyone}}<span class="tv-chip">{{$.T "access.everyone"}}</span>{{end}}
+        {{range .People}}<span class="tv-chip">{{template "person" (pair $ .ID)}}{{.Label}}</span>{{end}}
+        {{if .More}}<span class="tv-muted tv-small">{{$.T "access.more" .More}}</span>{{end}}
+      </li>
+      {{end}}
+    </ul>
+  </div>
+  {{else}}<p class="tv-alert tv-alert-info" role="note">{{$.T "clients.share_nobody"}}</p>{{end}}
+  {{with .Error}}<div class="tv-alert tv-alert-error" role="alert">{{.}}</div>{{end}}
+  <form method="post" action="{{url "/clients/share"}}" class="tv-form tv-form-grid">
+    {{template "csrf" $}}
+    <input type="hidden" name="server" value="{{.Server}}">
+    <input type="hidden" name="source" value="{{.Source.ID}}">
+    {{template "accesspicker" (pair $ .Picker)}}
+    <div class="tv-form-actions"><button class="tv-btn tv-btn-primary" type="submit">{{$.T "settings.save"}}</button>
+      <a class="tv-btn tv-btn-ghost" href="{{url "/backups" "server" .Server}}">{{$.T "clients.share_back"}}</a></div>
+  </form>
+</section>
+{{end}}
+{{end}}

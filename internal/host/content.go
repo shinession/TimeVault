@@ -100,6 +100,16 @@ func (h *Host) stored(ctx context.Context, pc cluster.PC, n int64) {
 	}
 }
 
+// register records content that was stored for a job in the catalog of the client before a version refers to it, so that the
+// sweep finds it when the backup never gets that far.
+func (h *Host) register(ctx context.Context, r *running, hash repository.Hash, size int64) error {
+	_, err := r.pool.Exec(ctx, `INSERT INTO objects (sha256, size) VALUES ($1, $2) ON CONFLICT (sha256) DO NOTHING`, hash[:], size)
+	if err != nil {
+		return fmt.Errorf("host: record the content of the client %s: %w", r.pc.Name, err)
+	}
+	return nil
+}
+
 // Piece is a piece of a file as the computer names it.
 type Piece struct {
 	Hash repository.Hash
@@ -145,6 +155,9 @@ func (h *Host) put(ctx context.Context, r *running, data []byte, has func() bool
 		return false, nil
 	}
 	if err := h.room(ctx, r.pc, int64(len(data))); err != nil {
+		if errors.Is(err, ErrQuota) || errors.Is(err, ErrNoSpace) {
+			r.crowded.Store(true)
+		}
 		return false, err
 	}
 	created, err := store()
@@ -171,7 +184,12 @@ func (h *Host) PutObject(ctx context.Context, token string, jobID int64, hash re
 	if err != nil {
 		return false, err
 	}
-	return h.put(ctx, r, data, func() bool { _, err := repo.Stat(hash); return err == nil }, func() (bool, error) { return repo.PutBytes(hash, data) })
+	return h.put(ctx, r, data, func() bool { _, err := repo.Stat(hash); return err == nil }, func() (bool, error) {
+		if err := h.register(ctx, r, hash, int64(len(data))); err != nil {
+			return false, err
+		}
+		return repo.PutBytes(hash, data)
+	})
 }
 
 // PutPiece stores a piece of a larger file, which must have the hash h.
@@ -207,7 +225,12 @@ func (h *Host) PutList(ctx context.Context, token string, jobID int64, hash repo
 	if l.Size() < repository.ChunkThreshold {
 		return false, fmt.Errorf("%w: a file smaller than %d bytes is stored whole", ErrInvalid, repository.ChunkThreshold)
 	}
-	created, err := h.put(ctx, r, data, func() bool { _, err := repo.Stat(hash); return err == nil }, func() (bool, error) { return repo.PutList(hash, l) })
+	created, err := h.put(ctx, r, data, func() bool { _, err := repo.Stat(hash); return err == nil }, func() (bool, error) {
+		if err := h.register(ctx, r, hash, l.Size()); err != nil {
+			return false, err
+		}
+		return repo.PutList(hash, l)
+	})
 	if errors.Is(err, repository.ErrMissing) {
 		return false, fmt.Errorf("%w: %v", ErrMissing, err)
 	}
@@ -241,22 +264,27 @@ func (h *Host) Barrier(ctx context.Context, token string, jobID int64) error {
 	return repo.Barrier()
 }
 
-// ContentHealth says whether the repository of the client can take content, for a job that the computer runs.
-func (h *Host) ContentHealth(ctx context.Context, token string, jobID int64) (repository.Health, error) {
+// ContentHealth says whether the repository of the client can take content, for a job that the computer runs. full is
+// ErrQuota or ErrNoSpace when there is no room, which is then why it cannot.
+func (h *Host) ContentHealth(ctx context.Context, token string, jobID int64) (health repository.Health, full, err error) {
 	r, repo, done, err := h.contentJob(ctx, token, jobID, true)
 	if err != nil {
-		return repository.Health{}, err
+		return repository.Health{}, nil, err
 	}
 	defer done()
-	health := repo.Health()
+	health = repo.Health()
 	health.Path = "" // the folder of the server is not the computer's to know
 	// OK says that at least one more byte fits.
 	if health.OK {
 		if err := h.room(ctx, r.pc, 1); err != nil {
 			health.OK, health.Detail = false, err.Error()
+			if errors.Is(err, ErrQuota) || errors.Is(err, ErrNoSpace) {
+				r.crowded.Store(true)
+				full = err
+			}
 		}
 	}
-	return health, nil
+	return health, full, nil
 }
 
 // Open opens an object of the client of a sign-in for reading, for a restore on the computer: a file, or a file stored in

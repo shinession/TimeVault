@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 
+	"timevault/internal/auth"
 	"timevault/internal/cluster"
 )
 
@@ -40,4 +41,12 @@ func (s *Server) scopeTabs(ctx context.Context, rc reach) []scopeTab {
 		tabs = append(tabs, scopeTab{Name: rc.name, Active: true, State: rc.entry.State, Link: true})
 	}
 	return tabs
+}
+
+// scopePage says on a page which server or computer its folders are of, and what the visitor may know and do there.
+func (s *Server) scopePage(p *Page, sess auth.Session, rc reach) {
+	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
+	if pc := rc.client(); pc != nil {
+		p.computer, p.owner = true, ownerOf(sess, pc)
+	}
 }

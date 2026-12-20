@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document lists the security controls that exist in TimeVault (version 1.5.0) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
+This document lists the security controls that exist in TimeVault (version 1.5.1) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
 
 ## Controls that exist
 
@@ -59,11 +59,11 @@ Since 1.4.0 a server can keep the backups of people's computers ([ADR 0021](./ad
 
 - **What a computer holds.** No database password and no key of the group: only its own sign-in, a random token that the host keeps as a SHA-256 (`client_tokens`). The settings file (`%ProgramData%\TimeVault\Client\client.json`, in a folder that only the system and the administrators may open) holds it sealed with DPAPI for the Windows account of the person, never as it is. A computer signs in with a company account (password or the Windows account through the company sign-on service, with the checks of the login page); the local administrator cannot sign a computer in. Only accounts that an administrator allowed may sign in; taking an account away ends its sign-ins.
 - **What a sign-in may do.** Every call is checked against the client of the token: the folders, jobs, catalog and content of that one computer. The catalog calls and the content calls are accepted only for the job that the computer runs, and a restore job may only read. The host checks every path, the limit of space of the account and the free space of its disk; bodies are bounded.
-- **Whose files.** The folders of a computer are its owner's: on the pages and in the API the owner has Full and sees the real folders; the grants of a folder apply; administrators and the local administrator see nothing of them, and a computer of which a visitor may see no folder is "not found". Administrators see the computers on the Computers page without folders or paths. A restore is written only below the restore folder that the computer reported, by the computer itself.
+- **Whose files.** The folders of a computer are its owner's: on the pages and in the API the owner has Full and sees the real folders; the grants of a folder apply, and only the owner gives them (since 1.5.1, on the pages of the host; Browse or Back up, never to guests); administrators and the local administrator see nothing of them unless the owner names them, and then not the real folders, and a computer of which a visitor may see no folder is "not found". Administrators see the computers on the Computers page without folders or paths. A restore is written only below the restore folder that the computer reported, by the computer itself.
 - **Administrator rights.** The client needs them (for the NTFS index, which reads the volume, and to start with Windows by a scheduled task with the highest rights). It reads every file of the folders the person chose and sends them to the host. It makes no snapshots (VSS) in this version (decided on 2026-12-20).
 - **The channel from the host (1.5.0).** The computer keeps a call open that the host answers with requests of the pages: a folder as it is on the disk (names, sizes and times, read through `os.Root` below the monitored folders that the host lists) and a search with the computer's own index; never the content of a file. Only the computer a request was made of can answer it. The host decides first whether the visitor may browse the folder, and another server asks the host with a signed call that the host judges again. The host is trusted for which folders are monitored, as it already is for which folders are backed up. The index is on by default, as on the servers; the person can switch it off.
-- **Updates.** The host offers its own program; a computer of another version downloads it, checks its size and SHA-256 against what the same host says, and starts it with administrator rights. That is only as safe as the connection to the host, so **the client takes another program only from a host reached with https**; from a host reached with http it shows that the versions differ, and the IT department installs the new program.
-- **Gaps.** The program is **not signed**, so Windows and security software cannot tell it from another program of the same name, and the people responsible for security software have not agreed to it yet (it has to be agreed before the client is given to others). Over http (the pages of TimeVault have no TLS) the passwords, the sign-in of the computer, file names and the content of the backups cross the network unencrypted. The host trusts what the computer reports about its files; a computer whose owner is malicious can fill its account's space with anything.
+- **Updates.** The host offers its own program; a computer with an older version downloads it, checks its size and SHA-256 and, since 1.5.1, the Ed25519 signature of the release for that version ([ADR 0023](./adr/0023-signed-releases.md)), and starts it with administrator rights. A program without the signature, or an older release, is not taken, so the connection to the host does not have to be trusted for this. What has to be kept is the release key, which is not in this repository.
+- **Gaps.** The program has no certificate that Windows knows (the signature of a release is TimeVault's own), so Windows and security software cannot tell it from another program of the same name; it has to stand in a folder that only administrators may write, because it is started with administrator rights without a question, and the people responsible for security software have not agreed to it yet (it has to be agreed before the client is given to others). Over http (the pages of TimeVault have no TLS) the passwords, the sign-in of the computer, file names and the content of the backups cross the network unencrypted. The host trusts what the computer reports about its files; a computer whose owner is malicious can fill its account's space with anything.
 
 ## Gaps and limits (do not rely on the MVP for these)
 
@@ -104,7 +104,7 @@ Since 1.4.0 a server can keep the backups of people's computers ([ADR 0021](./ad
 
 ## 概述
 
-本文档列出 TimeVault（1.5.0 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
+本文档列出 TimeVault（1.5.1 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
 
 ## 已有的控制
 
@@ -164,8 +164,8 @@ Since 1.4.0 a server can keep the backups of people's computers ([ADR 0021](./ad
 - **谁的文件。** 电脑的文件夹属于它的所有者：在页面和 API 中，所有者拥有"完全控制"并能看到真实文件夹；文件夹的授权照常有效；管理员和本地管理员看不到其中任何内容，访问者看不到任何文件夹的电脑都是"未找到"。管理员在个人电脑页面上看到电脑，但看不到文件夹或路径。恢复只由电脑自己写入它报告的恢复文件夹之下。
 - **管理员权限。** 客户端需要管理员权限（用于读取卷的 NTFS 索引，以及通过最高权限的计划任务随 Windows 启动）。它会读取本人所选文件夹中的每个文件并发送到主机。本版本不创建快照（VSS）（2026-12-20 决定）。
 - **来自主机的通道（1.5.0）。** 电脑保持一个调用处于打开状态，主机用页面的请求回答它：磁盘上的文件夹现状（名称、大小和时间，通过 `os.Root` 在主机列出的监控文件夹之下读取），以及用电脑自己的索引搜索；绝不包括文件内容。只有被请求的那台电脑才能作答。主机先判断访问者能否浏览该文件夹，其他服务器则用带签名的调用询问主机，由主机再次判断。主机被信任决定哪些文件夹受监控，正如它本来就决定备份哪些文件夹一样。索引和服务器上一样默认开启；本人可以关闭它。
-- **更新。** 主机提供它自己的程序；版本不同的电脑会下载它，按同一台主机给出的值检查大小和 SHA-256，然后以管理员权限启动它。这只和到主机的连接一样安全，所以**客户端只从通过 https 访问的主机接受其他程序**；对通过 http 访问的主机，它会显示版本不同，由 IT 部门安装新程序。
-- **缺口。** 程序**没有签名**，所以 Windows 和安全软件无法把它与同名的其他程序区分开；负责安全软件的人员也还没有同意使用它（把客户端交给其他人之前必须征得同意）。通过 http（TimeVault 的页面没有 TLS）时，密码、电脑的登录凭据、文件名和备份内容都以明文在网络上传输。主机信任电脑报告的文件信息；所有者怀有恶意的电脑可以用任何内容占满其账号的空间。
+- **更新。** 主机提供它自己的程序；版本较旧的电脑会下载它，检查大小和 SHA-256，自 1.5.1 起还检查该版本发布的 Ed25519 签名（[ADR 0023](./adr/0023-signed-releases.md)），然后以管理员权限启动它。没有签名的程序或较旧的发布版本不会被接受，所以这一点不依赖于到主机的连接是否可信。需要保管好的是发布密钥，它不在本仓库中。
+- **缺口。** 程序没有 Windows 认可的证书（发布签名是 TimeVault 自己的），所以 Windows 和安全软件无法把它与同名的其他程序区分开；它必须放在只有管理员能写入的文件夹中，因为它会不经询问就以管理员权限启动；负责安全软件的人员也还没有同意使用它（把客户端交给其他人之前必须征得同意）。通过 http（TimeVault 的页面没有 TLS）时，密码、电脑的登录凭据、文件名和备份内容都以明文在网络上传输。主机信任电脑报告的文件信息；所有者怀有恶意的电脑可以用任何内容占满其账号的空间。
 
 ## 缺口与限制（这些方面请勿依赖 MVP）
 

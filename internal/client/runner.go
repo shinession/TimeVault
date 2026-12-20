@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"timevault/internal/backup"
@@ -33,7 +34,28 @@ var ErrUpdated = errors.New("client: the program was replaced with the one of th
 // starts every backup at once.
 type Schedule interface {
 	LastBackup(source int64) (time.Time, bool)
+	// SetLastBackup records that a folder was backed up (or that its schedule ran), and forgets its Retry.
 	SetLastBackup(source int64, at time.Time)
+	// LastRetry is when a folder whose backup failed is tried again, and SetRetry changes it.
+	LastRetry(source int64) (Retry, bool)
+	SetRetry(source int64, r Retry)
+}
+
+// Retry is the next try of a scheduled backup that failed: how often it failed in a row, and when it is due.
+type Retry struct {
+	Failures int       `json:"failures"`
+	Next     time.Time `json:"next"`
+}
+
+// retryAfter is how long a scheduled backup waits after it failed for the nth time in a row: soon at first, because the
+// network or the host may only have been away for a while, and never longer than the interval of its schedule. Without room on
+// the host (full) a soon try would only send the same files again for nothing: a day, or the interval when that is longer.
+func retryAfter(n int, interval time.Duration, full bool) time.Duration {
+	if full {
+		return max(interval, 24*time.Hour)
+	}
+	steps := []time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour}
+	return min(steps[min(max(n, 1), len(steps))-1], interval)
 }
 
 // Walk is the last complete scan of a folder by this computer, for the probe of the index: when it began, how many items
@@ -95,6 +117,9 @@ type RunnerConfig struct {
 	Now func() time.Time
 	// Retry is how long the runner waits after the host could not be reached; 0 means a minute.
 	Retry time.Duration
+	// CloudOnly says that the files that a cloud service keeps elsewhere are backed up too, which downloads them all; normally
+	// they are left out (backup.Config.SkipCloudOnly).
+	CloudOnly bool
 }
 
 // JobStatus is the job that runs now.
@@ -120,6 +145,8 @@ type JobResult struct {
 	Probed bool `json:"probed,omitempty"`
 	// clean: the backup captured every file.
 	clean bool
+	// Retry is when a scheduled backup that failed is tried again.
+	Retry *time.Time `json:"retry,omitempty"`
 }
 
 // Status is what the runner knows, for the window.
@@ -130,13 +157,15 @@ type Status struct {
 	Error     string    `json:"error,omitempty"`
 	SignedOut bool      `json:"signed_out"`
 
-	QuotaBytes  int64              `json:"quota_bytes"`
-	UsedBytes   int64              `json:"used_bytes"`
-	Storage     string             `json:"storage"`
-	StoragePath string             `json:"storage_path,omitempty"`
-	HostVersion string             `json:"host_version"`
-	Sources     []clientapi.Source `json:"sources"`
-	Job         *JobStatus         `json:"job,omitempty"`
+	QuotaBytes  int64  `json:"quota_bytes"`
+	UsedBytes   int64  `json:"used_bytes"`
+	Storage     string `json:"storage"`
+	StoragePath string `json:"storage_path,omitempty"`
+	HostVersion string `json:"host_version"`
+	// HostSigned: the host offers its program as a signed release, which this one may take.
+	HostSigned bool               `json:"host_signed"`
+	Sources    []clientapi.Source `json:"sources"`
+	Job        *JobStatus         `json:"job,omitempty"`
 	// Last is the last job of each folder that this program ran.
 	Last map[int64]JobResult `json:"last"`
 }
@@ -153,6 +182,8 @@ type Runner struct {
 	status Status
 	rep    *JobReporter // of the job that runs
 	cancel context.CancelFunc
+	// checked are the folders whose schedule ran without a scan since the last sync; the next one tells the host.
+	checked []int64
 	// stopAsked: the person stopped the job that runs on this computer.
 	stopAsked bool
 }
@@ -271,7 +302,10 @@ func (r *Runner) cycle(ctx context.Context) (time.Duration, error) {
 		root = r.cfg.RestoreRoot()
 	}
 	var sync clientapi.SyncAnswer
-	if err := r.cfg.Conn.Call(ctx, clientapi.OpSync, clientapi.SyncRequest{Version: r.cfg.Version, Computer: r.cfg.Computer, RestoreRoot: root}, &sync); err != nil {
+	// No job runs while the runner syncs: a job that the host still holds was lost with an earlier process of this program.
+	checked := r.checked
+	if err := r.cfg.Conn.Call(ctx, clientapi.OpSync, clientapi.SyncRequest{Version: r.cfg.Version, Computer: r.cfg.Computer, RestoreRoot: root,
+		Idle: true, Checked: checked}, &sync); err != nil {
 		if err = signedOut(err); errors.Is(err, ErrSignedOut) {
 			return 0, err
 		}
@@ -279,6 +313,7 @@ func (r *Runner) cycle(ctx context.Context) (time.Duration, error) {
 		r.changed(func(s *Status) { s.Online, s.Error = false, err.Error() })
 		return r.cfg.Retry, err
 	}
+	r.checked = nil
 	var sources clientapi.SourcesAnswer
 	if err := r.cfg.Conn.Call(ctx, clientapi.OpSources, struct{}{}, &sources); err != nil {
 		if err = signedOut(err); errors.Is(err, ErrSignedOut) {
@@ -289,7 +324,8 @@ func (r *Runner) cycle(ctx context.Context) (time.Duration, error) {
 	}
 	r.changed(func(s *Status) {
 		s.Online, s.LastSync, s.Error, s.SignedOut = true, r.now(), "", false
-		s.QuotaBytes, s.UsedBytes, s.Storage, s.StoragePath, s.HostVersion = sync.QuotaBytes, sync.UsedBytes, sync.Storage, sync.StoragePath, sync.Version
+		s.QuotaBytes, s.UsedBytes, s.Storage, s.StoragePath, s.HostVersion, s.HostSigned = sync.QuotaBytes, sync.UsedBytes, sync.Storage, sync.StoragePath,
+			sync.Version, sync.Program && sync.Signed
 		s.Sources = sources.Sources
 	})
 	every := time.Duration(sync.Every) * time.Second
@@ -297,7 +333,7 @@ func (r *Runner) cycle(ctx context.Context) (time.Duration, error) {
 		every = time.Minute
 	}
 
-	if r.cfg.Update != nil && sync.Program && sync.Version != "" && !update.SameVersion(sync.Version, r.cfg.Version) {
+	if r.cfg.Update != nil && sync.Program && sync.Signed && update.Newer(sync.Version, r.cfg.Version) {
 		// A program that does not update stays usable; the next sync tries again.
 		switch err := r.cfg.Update(ctx, ProgramSource{Conn: r.cfg.Conn}, sync.Version); {
 		case errors.Is(err, ErrUpdated):
@@ -354,6 +390,9 @@ func (r *Runner) due(src clientapi.Source) bool {
 	if r.cfg.Schedule == nil {
 		return false
 	}
+	if t, ok := r.cfg.Schedule.LastRetry(src.ID); ok {
+		return !r.now().Before(t.Next)
+	}
 	last, ok := r.cfg.Schedule.LastBackup(src.ID)
 	return !ok || r.now().Sub(last) >= time.Duration(*src.ScheduleMinutes)*time.Minute
 }
@@ -379,6 +418,7 @@ func (r *Runner) unchanged(ctx context.Context, src clientapi.Source) bool {
 	if r.cfg.Schedule != nil {
 		r.cfg.Schedule.SetLastBackup(src.ID, r.now())
 	}
+	r.checked = append(r.checked, src.ID)
 	r.log.Info("a scheduled backup was skipped: the index sees no change", "source", src.ID, "items", res.Items)
 	r.changed(func(s *Status) {
 		s.Last[src.ID] = JobResult{Kind: clientapi.KindBackup, State: clientapi.JobUnchanged, Ended: r.now(), Probed: true}
@@ -435,11 +475,30 @@ func (r *Runner) recordWalk(src clientapi.Source, at time.Time, items *int64, fi
 	r.cfg.Walks.ForgetWalk(src.ID)
 }
 
-// repositories opens where the content of the computer is: the host, or its own shared folder.
-func (r *Runner) repositories(sync clientapi.SyncAnswer, job int64) (backup.Repository, restore.Repository, []string, error) {
+// content is where the content of the computer is: the repository of the host, or the one in its own shared folder.
+type content struct {
+	host   *Repository
+	folder *repository.Store
+}
+
+func (c content) backup() backup.Repository {
+	if c.folder != nil {
+		return c.folder
+	}
+	return c.host
+}
+
+func (c content) restore() restore.Repository {
+	if c.folder != nil {
+		return c.folder
+	}
+	return c.host
+}
+
+// content opens where the content of the computer is.
+func (r *Runner) content(ctx context.Context, conn *Conn, sync clientapi.SyncAnswer, job int64) (content, error) {
 	if sync.Storage != clientapi.StorageFolder {
-		repo := NewRepository(r.cfg.Conn, job)
-		return repo, repo, nil, nil
+		return content{host: NewRepository(ctx, conn, job)}, nil
 	}
 	open := r.cfg.OpenFolder
 	if open == nil {
@@ -449,15 +508,86 @@ func (r *Runner) repositories(sync clientapi.SyncAnswer, job int64) (backup.Repo
 	}
 	store, err := open(sync.StoragePath)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("the shared folder %s cannot be used: %w", sync.StoragePath, err)
+		return content{}, fmt.Errorf("the shared folder %s cannot be used: %w", sync.StoragePath, err)
 	}
-	return store, store, []string{store.Root()}, nil
+	return content{folder: store}, nil
+}
+
+// jobConn is the connection for a job that the host waits for within: its calls are made again while the host cannot be
+// reached, for most of that time, and the window says so.
+func (r *Runner) jobConn(within time.Duration) *Conn {
+	c := *r.cfg.Conn
+	c.RetryFor = within * 2 / 3
+	c.OnWait = func(err error) {
+		r.changed(func(s *Status) {
+			s.Online, s.Error = err == nil, ""
+			if err != nil {
+				s.Error = err.Error()
+			}
+		})
+	}
+	return &c
+}
+
+// folderJob runs a job on the computer's own shared folder: the verification of a recovery point, or the deletion of the
+// content that no version needs any more.
+func (r *Runner) folderJob(ctx context.Context, cat *Catalog, store *repository.Store, job clientapi.Job, rep *JobReporter, finish *clientapi.JobFinishRequest) error {
+	if store == nil {
+		return fmt.Errorf("a job of the kind %q is for a computer with its own shared folder", job.Kind)
+	}
+	eng := backup.New(backup.Config{Catalog: cat, Repository: store, Logger: r.log})
+	if job.Kind == clientapi.KindVerify {
+		res, err := eng.Verify(ctx, job.PointID, job.Deep, rep)
+		if err != nil {
+			return err
+		}
+		finish.Verify = &res
+		for _, problem := range res.Problems {
+			rep.Event("error", problem)
+		}
+		rep.Event("info", res.Summary())
+		return res.Err()
+	}
+	var total backup.SweepStats
+	finish.Sweep = &total
+	for round := 0; round < sweepRounds; round++ {
+		st, err := eng.SweepObjects(ctx, rep)
+		total.Objects, total.Bytes, total.Failed, total.More = total.Objects+st.Objects, total.Bytes+st.Bytes, st.Failed, st.More
+		if err != nil || !st.More {
+			return err
+		}
+	}
+	return nil
+}
+
+// sweepRounds bounds one cleanup of the computer's own shared folder; a round stops after about two minutes, and the host asks
+// for another cleanup when there is more.
+const sweepRounds = 30
+
+// claimRetry is how long a claim is made again while the host cannot be reached.
+const claimRetry = 30 * time.Second
+
+// tryAgain sets when the backup of a folder that failed is tried again, and returns that time; nil for a folder without a
+// schedule, which is backed up when somebody asks.
+func (r *Runner) tryAgain(src clientapi.Source, full bool) *time.Time {
+	if src.ScheduleMinutes == nil || *src.ScheduleMinutes <= 0 {
+		r.cfg.Schedule.SetLastBackup(src.ID, r.now())
+		return nil
+	}
+	last, _ := r.cfg.Schedule.LastRetry(src.ID)
+	next := Retry{Failures: last.Failures + 1}
+	next.Next = r.now().Add(retryAfter(next.Failures, time.Duration(*src.ScheduleMinutes)*time.Minute, full))
+	r.cfg.Schedule.SetRetry(src.ID, next)
+	return &next.Next
 }
 
 // run claims a job and runs it to its end. A job that another round took already, or that is not there any more, is left.
 func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) error {
 	var claim clientapi.JobClaimAnswer
-	if err := r.cfg.Conn.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: id}, &claim); err != nil {
+	// The claim is made again for a short time only: a job that was not claimed waits for the next round.
+	claiming := *r.cfg.Conn
+	claiming.RetryFor = claimRetry
+	if err := claiming.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: id, Call: newCall()}, &claim); err != nil {
 		var api *APIError
 		if errors.As(err, &api) && (api.Key == clientapi.ErrNotQueued || api.Key == clientapi.ErrBusy || api.Key == clientapi.ErrNotFound) {
 			return nil
@@ -465,13 +595,14 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 		return signedOut(err)
 	}
 	job := claim.Job
-	every := DefaultReportEvery
-	if within := time.Duration(claim.ReportWithin) * time.Second; within > 0 && within/4 < every {
+	every, within := DefaultReportEvery, time.Duration(claim.ReportWithin)*time.Second
+	if within > 0 && within/4 < every {
 		every = within / 4
 	}
-	rep := NewJobReporter(r.cfg.Conn, job.ID, every)
+	conn := r.jobConn(within)
 	jobCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	rep := NewJobReporter(jobCtx, conn, job.ID, every)
 	r.mu.Lock()
 	r.rep, r.cancel, r.stopAsked = rep, cancel, false
 	r.mu.Unlock()
@@ -482,6 +613,7 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 
 	// The reports go on while the engine is quiet (a large file), and bring the cancel of the pages.
 	watching := make(chan struct{})
+	var dropped atomic.Bool // the host does not run the job any more
 	go func() {
 		t := time.NewTicker(every)
 		defer t.Stop()
@@ -492,7 +624,10 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 			case <-t.C:
 				err := rep.Flush(jobCtx)
 				var api *APIError
-				if rep.Canceled() || (errors.As(err, &api) && api.Key == clientapi.ErrJobNotRunning) {
+				if errors.As(err, &api) && api.Key == clientapi.ErrJobNotRunning {
+					dropped.Store(true)
+				}
+				if rep.Canceled() || dropped.Load() {
 					cancel()
 				}
 			}
@@ -501,14 +636,18 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 
 	finish := clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobSucceeded}
 	result := JobResult{ID: job.ID, Kind: job.Kind}
-	backupRepo, restoreRepo, protected, err := r.repositories(sync, job.ID)
+	repo, err := r.content(jobCtx, conn, sync, job.ID)
 	if err == nil {
 		switch job.Kind {
 		case clientapi.KindBackup:
 			walkStart, items := r.now(), r.countItems(jobCtx, claim.Source.RootPath)
 			defer func() { r.recordWalk(claim.Source, walkStart, items, finish, result) }()
-			eng := backup.New(backup.Config{Catalog: NewCatalog(r.cfg.Conn, job.ID, claim.Source.ID), Repository: backupRepo,
-				Protected: protected, Snapshot: r.cfg.Snapshot, Logger: r.log})
+			var protected []string
+			if repo.folder != nil {
+				protected = []string{repo.folder.Root()}
+			}
+			eng := backup.New(backup.Config{Catalog: NewCatalog(conn, job.ID, claim.Source.ID), Repository: repo.backup(),
+				Protected: protected, Snapshot: r.cfg.Snapshot, SkipCloudOnly: !r.cfg.CloudOnly, CommitTimeout: conn.RetryFor + time.Minute, Logger: r.log})
 			var p catalog.Point
 			p, err = eng.Run(jobCtx, claim.Source.ID, backup.RunOptions{SkipUnchanged: job.Scheduled, Rehash: job.Rehash}, rep)
 			switch {
@@ -518,6 +657,9 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 				finish.PointID, result.Point, result.clean = p.ID, p.ID, p.SkippedCount == 0
 				result.Counts = map[string]int64{"files": p.FileCount, "added": p.AddedCount, "modified": p.ModifiedCount,
 					"deleted": p.DeletedCount, "skipped": p.SkippedCount, "new_bytes": p.NewObjectBytes}
+			case repo.folder != nil:
+				// Pieces of a large file may be there without their list: the next cleanup looks for them.
+				_ = repo.folder.MarkChunks()
 			}
 		case clientapi.KindRestore:
 			if job.Restore == nil {
@@ -529,12 +671,14 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 				root = r.cfg.RestoreRoot()
 			}
 			var m *restore.Manager
-			if m, err = NewRestorer(r.cfg.Conn, job.ID, claim.Source.ID, restoreRepo, root, r.log); err == nil {
+			if m, err = NewRestorer(conn, job.ID, claim.Source.ID, repo.restore(), root, r.log); err == nil {
 				var res restore.Result
 				if res, err = m.Execute(jobCtx, job.ID, *job.Restore, rep.Restore()); err == nil {
 					finish.Restore, result.Counts = &res, res
 				}
 			}
+		case clientapi.KindVerify, clientapi.KindPrune:
+			err = r.folderJob(jobCtx, NewCatalog(conn, job.ID, claim.Source.ID), repo.folder, job, rep, &finish)
 		default:
 			err = fmt.Errorf("this program does not run jobs of the kind %q", job.Kind)
 		}
@@ -558,10 +702,14 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 		r.changed(func(s *Status) { s.Job = nil })
 		return nil
 	case err != nil:
-		finish = clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobFailed, Error: err.Error()}
+		text := err.Error()
+		if dropped.Load() {
+			text = "the server ended the job: it restarted, or it heard nothing of this computer for too long"
+		}
+		finish.State, finish.Error, finish.PointID = clientapi.JobFailed, text, 0
 	}
 	_ = rep.Flush(ctx)
-	finishErr := r.cfg.Conn.Call(ctx, clientapi.OpJobFinish, finish, nil)
+	finishErr := conn.Call(ctx, clientapi.OpJobFinish, finish, nil)
 	result.State, result.Error, result.Ended = finish.State, finish.Error, r.now()
 	if finish.State == clientapi.JobFailed {
 		r.log.Warn("a job failed", "job", job.ID, "kind", job.Kind, "err", finish.Error)
@@ -569,7 +717,11 @@ func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) e
 		r.log.Info("a job ended", "job", job.ID, "kind", job.Kind, "state", finish.State)
 	}
 	if job.Kind == clientapi.KindBackup && r.cfg.Schedule != nil {
-		r.cfg.Schedule.SetLastBackup(claim.Source.ID, r.now())
+		if finish.State == clientapi.JobFailed {
+			result.Retry = r.tryAgain(claim.Source, repo.host != nil && repo.host.Full())
+		} else {
+			r.cfg.Schedule.SetLastBackup(claim.Source.ID, r.now())
+		}
 	}
 	r.changed(func(s *Status) {
 		s.Job = nil

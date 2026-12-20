@@ -15,7 +15,8 @@
   The script
   1. runs go vet (unless -SkipChecks);
   2. builds the program into a temporary name, so a failed build leaves the folder as it was;
-  3. asks the program for its version (the number in cmd\timevault-server\main.go), measures it and hashes it;
+  3. asks the program for its version (the number in cmd\timevault-server\main.go), signs it with the release key,
+     measures it and hashes it;
   4. puts the program in place and writes the manifest LAST, atomically, as UTF-8 without a byte order mark.
   The manifest is the last thing to change, so a service that reads it never sees a version whose program is not
   there yet. (A manual copy to a server is not atomic: a service that reads the folder while it is copied finds a
@@ -23,6 +24,12 @@
 
   The version is the one written in the source. A release with the version of the one before it is not an update
   to any service: raise "version" in cmd\timevault-server\main.go first. The script warns when it sees that.
+
+  The release key is the file that TIMEVAULT_RELEASE_KEY (in .env) or -KeyFile names. The computers of people that
+  are backed up take a new program from their server only when it is signed with it; the servers do not ask for it.
+  "timevault-server release-key <file>" makes a key, and its public key belongs in internal\update\sign.go. Keep the
+  file out of this repository: whoever has it can give a program to all those computers. Without a key the script
+  stops, unless -Unsigned says that the release is for servers only.
 
   The Go toolchain must be on PATH, or TIMEVAULT_GO_ROOT (in .env) must name the Go installation folder.
 
@@ -40,13 +47,21 @@
 
 .PARAMETER SkipChecks
   Do not run go vet before the build.
+
+.PARAMETER KeyFile
+  The file of the release key. Default: TIMEVAULT_RELEASE_KEY of .env or of the environment.
+
+.PARAMETER Unsigned
+  Release without a signature: the servers take the program, the computers of people do not.
 #>
 [CmdletBinding()]
 param(
     [string]$OutDir,
     [string]$ExeName = 'timevault.exe',
     [string]$BaseUrl = '',
-    [switch]$SkipChecks
+    [switch]$SkipChecks,
+    [string]$KeyFile = '',
+    [switch]$Unsigned
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,9 +89,17 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
     throw 'The go command was not found. Add Go to PATH, or put the line TIMEVAULT_GO_ROOT=<folder that contains bin\go.exe> into .env.'
 }
 
+if (-not $Unsigned) {
+    if (-not $KeyFile) { $KeyFile = $env:TIMEVAULT_RELEASE_KEY }
+    if (-not $KeyFile) { $KeyFile = Get-DotEnvValue 'TIMEVAULT_RELEASE_KEY' }
+    if (-not $KeyFile) { throw 'There is no release key: put the line TIMEVAULT_RELEASE_KEY=<file> into .env, or release for the servers only with -Unsigned.' }
+    if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { throw "The release key $KeyFile is not there. Release for the servers only with -Unsigned." }
+}
+
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # The temporary program keeps the .exe extension: PowerShell will not run a file that does not have one.
 $building = Join-Path $OutDir ([System.IO.Path]::GetFileNameWithoutExtension($ExeName) + '.building.exe')
+$signing = Join-Path $OutDir ([System.IO.Path]::GetFileNameWithoutExtension($ExeName) + '.signing.exe')
 $final = Join-Path $OutDir $ExeName
 $manifestFile = Join-Path $OutDir 'timevault.json'
 $manifestTemp = $manifestFile + '.tmp'
@@ -103,6 +126,13 @@ try {
     $version = $Matches[1] -replace '^[vV](?=\d)', ''
     if ($version -notmatch '^[0-9][0-9A-Za-z._+-]{0,31}$') { throw "'$version' is not a version number a service accepts." }
 
+    if (-not $Unsigned) {
+        Remove-Item -LiteralPath $signing -Force -ErrorAction SilentlyContinue
+        & $building sign-release $KeyFile $building $signing
+        if ($LASTEXITCODE -ne 0) { throw 'The program could not be signed.' }
+        Move-Item -LiteralPath $signing -Destination $building -Force
+    }
+
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $building).Hash.ToLowerInvariant()
     $size = (Get-Item -LiteralPath $building).Length
 
@@ -119,13 +149,14 @@ try {
 }
 finally {
     Pop-Location
-    Remove-Item -LiteralPath $building, $manifestTemp -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $building, $signing, $manifestTemp -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ''
 Write-Host "Release $version"
 Write-Host ("  program   {0}  ({1:N0} bytes)" -f $final, $size)
 Write-Host "  sha256    $hash"
+Write-Host "  signed    $(if ($Unsigned) { 'no: the computers of people do not take it' } else { 'yes' })"
 Write-Host "  manifest  $manifestFile"
 Write-Host "  address   $packageUrl"
 Write-Host ''

@@ -27,6 +27,7 @@ import (
 	"timevault/internal/clientapp"
 	"timevault/internal/ntfsindex"
 	"timevault/internal/search"
+	"timevault/internal/update"
 )
 
 //go:embed web/index.html
@@ -125,7 +126,7 @@ func Run(o Options) int {
 			go index.Run(ctx)
 			return search.NewNTFS(index)
 		},
-		Update:    clientapp.SelfUpdate(store, o.Exe, o.Version),
+		Update:    clientapp.SelfUpdate(store, o.Exe, o.Version, update.ReleaseKeys()),
 		Restart:   func() { u.post(wmRestart) },
 		Autostart: NewAutostart(o.Exe),
 		Log:       log,

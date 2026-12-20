@@ -47,14 +47,69 @@ func (h *Host) Catalog(ctx context.Context, token, op string, req clientapi.Cata
 		return h.children(ctx, r, req)
 	}
 	defer r.mu.Unlock()
-	cat := catalog.NewStore(r.pool)
+	writes := false
 	switch op {
 	case clientapi.OpCatalogBegin, clientapi.OpCatalogApply, clientapi.OpCatalogCommit, clientapi.OpCatalogFail, clientapi.OpCatalogDiscard:
 		if r.job.Kind != jobs.KindBackup {
 			return nil, fmt.Errorf("%w: only a backup writes the catalog", ErrInvalid)
 		}
+		writes = true
+	case clientapi.OpCatalogManifest, clientapi.OpCatalogVerified:
+		if r.job.Kind != jobs.KindVerify {
+			return nil, fmt.Errorf("%w: only a verification does that", ErrInvalid)
+		}
+	case clientapi.OpCatalogUnreferenced, clientapi.OpCatalogForget:
+		if r.job.Kind != jobs.KindPrune {
+			return nil, fmt.Errorf("%w: only a cleanup does that", ErrInvalid)
+		}
 	}
+	if err := checkField("name of the call", req.Call, false, 64); err != nil {
+		return nil, err
+	}
+	if writes && req.Call != "" && req.Call == r.lastCall {
+		return r.lastAnswer, nil // sent again because its answer was lost: it is done already
+	}
+	out, err := h.catalogOp(ctx, r, op, req)
+	if err == nil && writes && req.Call != "" {
+		r.lastCall, r.lastAnswer = req.Call, out
+	}
+	return out, err
+}
+
+// catalogOp runs one operation of the catalog, with r.mu held.
+func (h *Host) catalogOp(ctx context.Context, r *running, op string, req clientapi.CatalogRequest) (any, error) {
+	cat := catalog.NewStore(r.pool)
 	switch op {
+	case clientapi.OpCatalogManifest:
+		sum, err := cat.ComputeManifest(ctx, r.src.ID, req.Seq)
+		return clientapi.CatalogManifestAnswer{Manifest: sum}, err
+	case clientapi.OpCatalogVerified:
+		if pointID, _, ok := VerifyRequest(r.job); !ok || pointID != req.PointID {
+			return nil, fmt.Errorf("%w: that is not the recovery point the job verifies", ErrInvalid)
+		}
+		if req.State != catalog.VerificationVerified && req.State != catalog.VerificationFailed {
+			return nil, fmt.Errorf("%w: %q is not what a verification finds", ErrInvalid, req.State)
+		}
+		return struct{}{}, cat.SetVerification(ctx, req.PointID, req.State)
+	case clientapi.OpCatalogUnreferenced:
+		if (len(req.Hash) != 0 && len(req.Hash) != 32) || req.Limit < 1 || req.Limit > clientapi.MaxContentList {
+			return nil, fmt.Errorf("%w: a page of content is at most %d hashes after a SHA-256", ErrInvalid, clientapi.MaxContentList)
+		}
+		view, err := h.sweepView(ctx, r.pool, false)
+		if err != nil {
+			return nil, err
+		}
+		list, err := view.UnreferencedObjects(ctx, req.Hash, req.Limit)
+		if list == nil {
+			list = []catalog.ObjectRef{}
+		}
+		return list, err
+	case clientapi.OpCatalogForget:
+		if len(req.Hash) != 32 {
+			return nil, fmt.Errorf("%w: content is named by its SHA-256", ErrInvalid)
+		}
+		ok, err := cat.ForgetObject(ctx, req.Hash)
+		return clientapi.CatalogForgetAnswer{Forgotten: ok}, err
 	case clientapi.OpCatalogSources:
 		// For a restore: the computer checks that its restore folder overlaps none of its folders.
 		return cat.ListSources(ctx)

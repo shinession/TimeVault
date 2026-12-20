@@ -107,7 +107,7 @@ func TestTheHostStoresTheContentOfAClient(t *testing.T) {
 	if err := e.host.Barrier(ctx, tok, job); err != nil {
 		t.Fatal(err)
 	}
-	if health, err := e.host.ContentHealth(ctx, tok, job); err != nil || !health.OK || health.Path != "" {
+	if health, _, err := e.host.ContentHealth(ctx, tok, job); err != nil || !health.OK || health.Path != "" {
 		t.Fatalf("ContentHealth = %+v, %v", health, err)
 	}
 
@@ -157,13 +157,13 @@ func TestTheHostRefusesContentBeyondTheSpace(t *testing.T) {
 	if created, err := e.host.PutObject(ctx, tok, job, repository.Hash(sha256.Sum256(first)), bytes.NewReader(first)); err != nil || created {
 		t.Fatalf("content that is there already = %v, %v", created, err)
 	}
-	if health, err := e.host.ContentHealth(ctx, tok, job); err != nil || !health.OK {
+	if health, _, err := e.host.ContentHealth(ctx, tok, job); err != nil || !health.OK {
 		t.Fatalf("ContentHealth with 500 bytes left = %+v, %v; want OK", health, err)
 	}
 	if _, err := e.reg.AllowAccount(ctx, "E100", "", 1000, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if health, err := e.host.ContentHealth(ctx, tok, job); err != nil || health.OK || health.Detail == "" {
+	if health, _, err := e.host.ContentHealth(ctx, tok, job); err != nil || health.OK || health.Detail == "" {
 		t.Fatalf("ContentHealth of a full account = %+v, %v; want not OK, with why", health, err)
 	}
 	if err := e.host.Finish(ctx, tok, job, host.Outcome{State: host.OutcomeCanceled}); err != nil {

@@ -10,6 +10,8 @@
 //	timevault-server move-schema    move the tables of this server into another schema of the database
 //	timevault-server client [--background]  run the client on a person's computer (Windows): also what the program does
 //	                                when it is started without arguments and finds no setting of a server
+//	timevault-server release-key    make the key that signs the releases
+//	timevault-server sign-release   sign a program for a release (scripts\release.ps1)
 //	timevault-server version
 package main
 
@@ -59,7 +61,7 @@ import (
 
 // version is the one place the program version is written. The build command in docs/runbook.md does not
 // set it: -ldflags "-X main.version=..." would replace it, and an old copy of that command stamps an old number.
-var version = "1.5.0"
+var version = "1.5.1"
 
 func main() {
 	cmd := "serve"
@@ -91,6 +93,10 @@ func main() {
 		err = runMoveSchema(os.Args[2:])
 	case "client":
 		os.Exit(runClient(os.Args[2:]))
+	case "release-key":
+		err = runReleaseKey(os.Args[2:])
+	case "sign-release":
+		err = runSignRelease(os.Args[2:])
 	case "version", "-v", "--version":
 		fmt.Println("timevault-server", version)
 	case "help", "-h", "--help":
@@ -123,6 +129,10 @@ commands:
   client              run the client on a person's computer (Windows); --background does not open its window.
                       The program started without a command and with no setting of a server (no TIMEVAULT_*
                       variable, no .env file) is the client too
+  release-key <file>  make the key that signs the releases, for whoever releases TimeVault (see docs/runbook.md)
+  sign-release <key file> <program> <signed program>
+                      write the program with the signature of its release, which people's computers ask for before they
+                      take it; scripts\release.ps1 does it
   version             print the version
 
 The settings that the service needs before it can reach its database, and its secrets, are read from

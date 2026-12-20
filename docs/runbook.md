@@ -366,7 +366,7 @@ cd <repository folder>
 ```
 
 - Raise `var version` in `cmd\timevault-server\main.go` first. A service updates when the version in the manifest is **not** the version it runs, so a program with the version of the one before it is no update (the script warns when it sees that).
-- The script runs `go vet ./...` (skip it with `-SkipChecks`), builds the program (`-trimpath -ldflags "-s -w"`, no `-X`) into a temporary name, asks it for its version, measures and hashes it, puts it in the release folder (default `<repository>\release`, git-ignored) as `timevault.exe`, and writes `timevault.json` **last**, atomically, as UTF-8 without a byte order mark:
+- The script runs `go vet ./...` (skip it with `-SkipChecks`), builds the program (`-trimpath -ldflags "-s -w"`, no `-X`) into a temporary name, asks it for its version, signs it (see below), measures and hashes it, puts it in the release folder (default `<repository>\release`, git-ignored) as `timevault.exe`, and writes `timevault.json` **last**, atomically, as UTF-8 without a byte order mark:
 
   ```json
   {
@@ -378,6 +378,7 @@ cd <repository folder>
   ```
 
   `package_url` is the file name, which a service looks up next to the manifest it read (right for a folder, a share, or a web folder that holds both files), or, with `-BaseUrl`, the full address of the program. A hand-written manifest works too: a leading `v` in the version and unknown fields are accepted.
+- **The signature** (since 1.5.1, [ADR 0023](./adr/0023-signed-releases.md)) is for people's computers, which take no other program; the servers do not ask for it. The script signs with the release key: the file that `TIMEVAULT_RELEASE_KEY` in `.env`, or `-KeyFile`, names. **Keep that file safe and out of this repository:** whoever has it can give a program with administrator rights to every computer with the client. `timevault-server release-key <new file>` makes a key and prints its public key, which belongs in `releaseKeys` in `internal/update/sign.go`; to change the key, add the new public key, release once with the old key, then take the old one out. Without a key the script stops; `-Unsigned` releases for servers only.
 - Copy `timevault.exe`, then `timevault.json`, into the **release folder** that the servers read. A service that reads the folder while it is being copied sees a size or a hash that does not match and tries again at the next look; it never installs a half-copied file.
 
 **Where the servers read it.** `update_url` is one of:
@@ -570,7 +571,7 @@ Since 1.2.0 the Explorer, the search and the content of the versions of another 
 
 Since 1.4.0 a server can back up the computers of people ([ADR 0021](./adr/0021-clients-on-peoples-computers.md)). The computer runs `timevault-server.exe` as the client: an icon in the notification area and a window. The server that keeps a computer is its **host**. The folders of a computer are private to its owner: administrators see the computers on the **Computers** page, not their files.
 
-**Before giving the client to people.** It runs with administrator rights, reads every file of the folders a person chooses and sends them to the server. Get the agreement of the people responsible for security software first (on a development computer Cortex XDR ended programs twice, see client-plan.md, section 6), and plan for a signed program. Serve the host's pages with **https**: over http the passwords, the sign-in of the computers and the content cross the network unencrypted, and the computers do not update themselves.
+**Before giving the client to people.** It runs with administrator rights, reads every file of the folders a person chooses and sends them to the server. Get the agreement of the people responsible for security software first (on a development computer Cortex XDR ended programs twice, see client-plan.md, section 6), so that the program is allowed there. Serve the host's pages with **https** when you can: over http the passwords, the sign-in of the computers and the content cross the network unencrypted.
 
 **Setting up a host.**
 
@@ -582,20 +583,28 @@ Since 1.4.0 a server can back up the computers of people ([ADR 0021](./adr/0021-
 
 **Installing the client on a computer.**
 
-1. Copy `timevault-server.exe` to the computer (for example `C:\Program Files\TimeVault\`), with no `.env` next to it. The person has to be a member of the local administrators; the **Microsoft Edge WebView2 Runtime** must be installed (it is part of Windows 11).
-2. Start it. Windows asks for administrator rights. The window asks for the address of the server (as the browser opens it, such as `https://backup.example.com/tv`), then for the sign-in: **Sign in with my Windows account** (when single sign-on is set up) or the employee ID and password. A computer that replaces an old one ticks **This computer replaces my old one** and gives the name of the old computer: it takes over its backups, with every folder switched off until the person has checked it.
-3. Add the folders (**Add a folder**), choose how often they are backed up, and the folder below which restores are written. The first sign-in sets up the start with Windows (the scheduled task `TimeVault\Client`, at logon, with the highest rights); it can be switched off in the window.
+1. Copy the released program (`timevault.exe`) to the computer, into a folder that only administrators may write, such as `C:\Program Files\TimeVault\` (it starts with administrator rights, so nobody else should be able to replace it), with no `.env` next to it. The person has to be a member of the local administrators; the **Microsoft Edge WebView2 Runtime** must be installed (it is part of Windows 11).
+2. Start it. Windows asks for administrator rights. The window asks for the address of the server (as the browser opens it, such as `backup.example.com/tv`; without `http://` or `https://` it tries https first and then http), then for the sign-in: **Sign in with my Windows account** (when single sign-on is set up) or the employee ID and password. A computer that replaces an old one ticks **This computer replaces my old one** and gives the name of the old computer: it takes over its backups, with every folder switched off until the person has checked it. The files of the old computer are restored on the pages of the host, also while the folders are off.
+3. Add the folders (**Add a folder**; the form proposes a backup a day and 180 days for deleted files), choose how often they are backed up, and the folder below which restores are written. The first sign-in sets up the start with Windows (the scheduled task `TimeVault\Client`, at logon, with the highest rights, also on battery and without a time limit); it can be switched off in the window.
 4. Closing the window leaves the program running in the notification area; **Quit** in its menu ends the backups until the next start.
 
 The program keeps its data in `%ProgramData%\TimeVault\Client` (only the system and the administrators may open it): `client.json` (the settings, with the sign-in sealed for the person's Windows account) and `client.log`.
 
-**Backing up and restoring.** The computer asks its host every 15 seconds; a backup that its schedule asks for, **Back up now** in the window, or **Back up now** on the host's Backups page (which the owner sees for the computer) starts within that time. Restores are started on the pages of the host: the owner opens the computer's folder in the Time Machine (or **Browse and restore on the server** in the window) and restores; the computer writes the files below its restore folder. Since 1.5.0 the computer keeps a connection to its host open, so a job asked for on the pages starts within a second, and the Explorer shows the computer's current files, read from its disk while it is connected (when it is not, the Explorer says so and the Time Machine has its history). Another server of the group shows them too, through the host, when both have their cluster key. Verification of a computer is not on the pages yet.
+**Backing up and restoring.** The computer asks its host every 15 seconds; a backup that its schedule asks for, **Back up now** in the window, or **Back up now** on the host's Backups page (which the owner sees for the computer) starts within that time. Restores are started on the pages of the host: the owner opens the computer's folder in the Time Machine (or **Browse and restore on the server** in the window) and restores; the computer writes the files below its restore folder. Since 1.5.0 the computer keeps a connection to its host open, so a job asked for on the pages starts within a second, and the Explorer shows the computer's current files, read from its disk while it is connected (when it is not, the Explorer says so and the Time Machine has its history). Another server of the group shows them too, through the host, when both have their cluster key. **Verify** on the Backups page checks a recovery point: the host does it when it has the content, the computer when the content is in its own shared folder.
 
 **Search.** The computer keeps the NTFS index of its monitored folders, as a server does (see [Search index](#search-index)): the Explorer can search them and shows the sizes of their subfolders. It is on by default; the person can switch it off in the window (**Make my folders searchable on the server**). With it, a scheduled backup first asks the index and does not scan a folder in which nothing changed since its last complete scan (at least one complete scan a day, as with the Site setting `scheduler_probe` of a server); the window then says that the index saw no change.
 
 **No snapshots.** The client makes no snapshots (VSS) in this version, as the servers make none: a backup reads the files as they are, and files that a program keeps locked are skipped and named in the job.
 
-**Updating the computers.** A host offers its own program to its computers. When the host is updated, each computer reached over **https** downloads the program, checks it and starts again with the new version within a few minutes. Over http the window says that the versions differ: install the new program on the computers yourself.
+**Interruptions.** A backup goes on after the network was away or the computer slept, for up to about 20 minutes; the host ends a job it has heard nothing of for 30 minutes. A scheduled backup that failed is tried again after 5 minutes, then 15, 30, 60 and so on, not only at its next time (the window says when); after *the account has used its space* after a day. What an interrupted backup stored on the host stays for a week, so the next one does not send it again. Until 1.5.0 one lost call ended a backup, and a restore of more than ten minutes was cut off.
+
+**Files that are only in the cloud** (OneDrive "free up space") are not backed up, because reading them would download them; the job names them. A file that was backed up before it went to the cloud keeps its versions.
+
+**Sharing.** The owner of a computer says who else may see a folder: **Backups** (of the computer) → **Share**. **Browse** shows the files and their history; **Back up** also starts backups, verifications and restores, and a restore writes to the owner's computer. Administrators are listed there like everybody else. The same in the API: `PUT /api/v1/client-sources/{id}/access`.
+
+**A shared folder of its own (NAS).** The host deletes the old versions in the catalog; the computer then gets a **Version cleanup** job and deletes the content that nothing needs any more from the shared folder.
+
+**Updating the computers.** A host offers its own program to its computers. When the host is updated, each computer with an older version downloads the program, checks the signature of the release and starts again with the new version within a few minutes, over http and https alike. The program must be a **signed release** (see [Making a release](#releasing-and-automatic-updates)); otherwise the log of the host and the window on the computers say so, and you install the new program on the computers yourself ([ADR 0023](./adr/0023-signed-releases.md)). The programs of 1.4.0 and 1.5.0 do not know the signature: replace them by hand once.
 
 **Problems.** The window says what went wrong in the person's language: the server cannot be reached; the account is not allowed (allow it); the computer belongs to another account; the server keeps no computers (`TIMEVAULT_CLIENT_ROOT` or the register is missing); the account has used its space. `client.log` on the computer and the host's log have the details; the jobs of the computer are on its Backups page for the owner.
 
@@ -1052,7 +1061,7 @@ cd <repository folder>
 ```
 
 - 先提高 `cmd\timevault-server\main.go` 中的 `var version`。服务在清单中的版本**不是**它正在运行的版本时才会更新，所以与上一个发布版本号相同的程序不算更新（脚本发现这种情况会发出警告）。
-- 脚本会运行 `go vet ./...`（用 `-SkipChecks` 跳过），用临时名称构建程序（`-trimpath -ldflags "-s -w"`，不带 `-X`），向它询问版本，测量大小并计算哈希，把它作为 `timevault.exe` 放入发布文件夹（默认是 `<repository>\release`，已被 git 忽略），并**最后**以不带字节顺序标记的 UTF-8 原子地写入 `timevault.json`：
+- 脚本会运行 `go vet ./...`（用 `-SkipChecks` 跳过），用临时名称构建程序（`-trimpath -ldflags "-s -w"`，不带 `-X`），向它询问版本，给它签名（见下），测量大小并计算哈希，把它作为 `timevault.exe` 放入发布文件夹（默认是 `<repository>\release`，已被 git 忽略），并**最后**以不带字节顺序标记的 UTF-8 原子地写入 `timevault.json`：
 
   ```json
   {
@@ -1064,6 +1073,7 @@ cd <repository folder>
   ```
 
   `package_url` 是文件名，服务会在它读取的清单旁边查找（适用于文件夹、共享，或同时存放这两个文件的 Web 文件夹）；使用 `-BaseUrl` 时则是程序的完整地址。手写的清单也可以：版本前面的 `v` 和未知字段都会被接受。
+- **签名**（自 1.5.1 起，[ADR 0023](./adr/0023-signed-releases.md)）是给人们的电脑用的，电脑不接受其他程序；服务器不检查签名。脚本用发布密钥签名，即 `.env` 中的 `TIMEVAULT_RELEASE_KEY` 或 `-KeyFile` 指定的文件。**请妥善保管该文件，不要放进本仓库：** 拥有它的人可以把带管理员权限的程序交给每一台装有客户端的电脑。`timevault-server release-key <新文件>` 会生成密钥并显示公钥，公钥要写入 `internal/update/sign.go` 的 `releaseKeys`；更换密钥时，先加入新公钥，用旧密钥发布一次，再去掉旧公钥。没有密钥时脚本会停止；`-Unsigned` 则只为服务器发布。
 - 把 `timevault.exe`，再把 `timevault.json`，复制到服务器读取的**发布文件夹**。服务在复制过程中读取该文件夹时，会看到大小或哈希不一致，并在下次查看时再试；它绝不会安装只复制了一半的文件。
 
 **服务器从哪里读取。** `update_url` 可以是：
@@ -1256,7 +1266,7 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 
 自 1.4.0 起，服务器可以备份人们的电脑（[ADR 0021](./adr/0021-clients-on-peoples-computers.md)）。电脑以客户端身份运行 `timevault-server.exe`：通知区域中的一个图标和一个窗口。保存某台电脑的服务器是它的**主机**。电脑的文件夹对其所有者私有：管理员在**个人电脑**页面上看到这些电脑，看不到其中的文件。
 
-**把客户端交给人们之前。** 它以管理员权限运行，读取本人所选文件夹中的每个文件，并发送到服务器。请先征得负责安全软件的人员同意（在一台开发电脑上，Cortex XDR 曾两次结束程序，见 client-plan.md 第 6 节），并为签名程序做好准备。请用 **https** 提供主机的页面：通过 http 时，密码、电脑的登录凭据和内容都以明文在网络上传输，电脑也不会自动更新。
+**把客户端交给人们之前。** 它以管理员权限运行，读取本人所选文件夹中的每个文件，并发送到服务器。请先征得负责安全软件的人员同意（在一台开发电脑上，Cortex XDR 曾两次结束程序，见 client-plan.md 第 6 节），让程序在那里被允许运行。条件允许时请用 **https** 提供主机的页面：通过 http 时，密码、电脑的登录凭据和内容都以明文在网络上传输。
 
 **设置主机。**
 
@@ -1268,20 +1278,28 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 
 **在电脑上安装客户端。**
 
-1. 把 `timevault-server.exe` 复制到电脑上（例如 `C:\Program Files\TimeVault\`），旁边不要放 `.env`。本人必须是本机管理员组的成员；必须安装 **Microsoft Edge WebView2 Runtime**（Windows 11 自带）。
-2. 启动它。Windows 会请求管理员权限。窗口先询问服务器地址（与浏览器中打开的地址相同，例如 `https://backup.example.com/tv`），然后要求登录：**用我的 Windows 账号登录**（配置了单点登录时），或用工号和密码登录。替换旧电脑的新电脑勾选**这台电脑替换我的旧电脑**，并填写旧电脑的名称：它会接管旧电脑的备份，所有文件夹在本人检查之前都保持关闭。
-3. 添加文件夹（**添加文件夹**），选择备份频率，以及恢复文件写入的文件夹。第一次登录时会设置随 Windows 启动（计划任务 `TimeVault\Client`，登录时、最高权限）；可以在窗口中关闭。
+1. 把发布的程序（`timevault.exe`）复制到电脑上只有管理员能写入的文件夹，例如 `C:\Program Files\TimeVault\`（它以管理员权限启动，所以不应让其他人能替换它），旁边不要放 `.env`。本人必须是本机管理员组的成员；必须安装 **Microsoft Edge WebView2 Runtime**（Windows 11 自带）。
+2. 启动它。Windows 会请求管理员权限。窗口先询问服务器地址（与浏览器中打开的地址相同，例如 `backup.example.com/tv`；没有写 `http://` 或 `https://` 时先试 https，再试 http），然后要求登录：**用我的 Windows 账号登录**（配置了单点登录时），或用工号和密码登录。替换旧电脑的新电脑勾选**这台电脑替换我的旧电脑**，并填写旧电脑的名称：它会接管旧电脑的备份，所有文件夹在本人检查之前都保持关闭。旧电脑的文件在主机的页面上恢复，文件夹关闭时也可以。
+3. 添加文件夹（**添加文件夹**；表单默认每天备份一次，已删除文件保留 180 天），选择备份频率，以及恢复文件写入的文件夹。第一次登录时会设置随 Windows 启动（计划任务 `TimeVault\Client`，登录时、最高权限，用电池时也运行，没有时间限制）；可以在窗口中关闭。
 4. 关闭窗口后，程序继续在通知区域中运行；菜单中的**退出**会让备份停止，直到下次启动。
 
 程序把数据保存在 `%ProgramData%\TimeVault\Client`（只有系统和管理员可以打开）：`client.json`（设置，登录凭据按本人的 Windows 账号加密）和 `client.log`。
 
-**备份和恢复。** 电脑每 15 秒询问一次它的主机；计划要求的备份、窗口中的**立即备份**，或主机"备份"页面上的**立即备份**（所有者能看到该电脑的这个页面），都会在这段时间内开始。恢复在主机的页面上启动：所有者在时光机中打开电脑的文件夹（或在窗口中点**在服务器上浏览和恢复**）并恢复；电脑把文件写入它的恢复文件夹之下。自 1.5.0 起，电脑与主机保持连接，所以在页面上请求的任务会在一秒内开始，资源浏览器会显示电脑上的当前文件，在电脑连接期间从它的磁盘读取（未连接时，资源浏览器会说明这一点，它的历史在时光机中）。两台服务器都有自己的集群密钥时，组内的其他服务器也能通过主机显示这些文件。页面上还不能校验电脑。
+**备份和恢复。** 电脑每 15 秒询问一次它的主机；计划要求的备份、窗口中的**立即备份**，或主机"备份"页面上的**立即备份**（所有者能看到该电脑的这个页面），都会在这段时间内开始。恢复在主机的页面上启动：所有者在时光机中打开电脑的文件夹（或在窗口中点**在服务器上浏览和恢复**）并恢复；电脑把文件写入它的恢复文件夹之下。自 1.5.0 起，电脑与主机保持连接，所以在页面上请求的任务会在一秒内开始，资源浏览器会显示电脑上的当前文件，在电脑连接期间从它的磁盘读取（未连接时，资源浏览器会说明这一点，它的历史在时光机中）。两台服务器都有自己的集群密钥时，组内的其他服务器也能通过主机显示这些文件。"备份"页面上的**校验**会检查一个恢复点：内容在主机上时由主机完成，内容在电脑自己的共享文件夹中时由电脑完成。
 
 **搜索。** 电脑和服务器一样，为它的监控文件夹保存 NTFS 索引（见[搜索索引](#搜索索引)）：资源浏览器可以搜索这些文件夹，并显示其子文件夹的大小。它默认开启；本人可以在窗口中关闭它（**让服务器可以搜索我的文件夹**）。开启时，按计划备份会先询问索引，上一次完整扫描以来没有任何变化的文件夹不会再扫描（每天至少完整扫描一次，和服务器的站点设置 `scheduler_probe` 一样）；这时窗口会说明索引没有发现变化。
 
 **没有快照。** 本版本的客户端不创建快照（VSS），服务器也不创建：备份直接读取文件当前的状态，被程序锁定的文件会被跳过，并在任务中列出。
 
-**更新电脑。** 主机向它的电脑提供自己的程序。主机更新后，每台通过 **https** 访问它的电脑都会在几分钟内下载程序、检查，然后以新版本重新启动。通过 http 时，窗口会显示版本不同：请自行在电脑上安装新程序。
+**中断。** 网络断开或电脑睡眠后，备份最多约 20 分钟内都能继续；主机会结束 30 分钟没有任何消息的任务。失败的计划备份会在 5 分钟后重试，然后是 15、30、60 分钟，依此类推，而不是等到下一个周期（窗口会显示重试时间）；提示*账号空间已用完*时则在一天后重试。被中断的备份已存到主机的内容会保留一周，所以下一次不用再发送。在 1.5.0 及以前，丢失一次调用就会结束备份，超过十分钟的恢复会被切断。
+
+**仅在云端的文件**（OneDrive 的"释放空间"）不会备份，因为读取它们就会把它们下载下来；任务中会列出它们。在变为仅云端之前已经备份过的文件会保留它的版本。
+
+**共享。** 电脑的所有者决定还有谁可以看到某个文件夹：（该电脑的）**备份** → **共享**。**浏览**可以查看文件及其历史；**备份**还可以发起备份、校验和恢复，而恢复会写到所有者的电脑上。管理员在那里和其他人一样需要列出。API 中的对应操作：`PUT /api/v1/client-sources/{id}/access`。
+
+**自己的共享文件夹（NAS）。** 主机删除目录库中的旧版本；随后电脑会得到一个**版本清理**任务，从共享文件夹中删除不再需要的内容。
+
+**更新电脑。** 主机向它的电脑提供自己的程序。主机更新后，每台版本较旧的电脑都会在几分钟内下载程序、检查发布签名，然后以新版本重新启动，http 和 https 都一样。程序必须是**带签名的发布版本**（见[制作发布](#发布与自动更新)）；否则主机的日志和电脑的窗口会说明这一点，需要你自行在电脑上安装新程序（[ADR 0023](./adr/0023-signed-releases.md)）。1.4.0 和 1.5.0 的程序不认识签名：需要手工替换一次。
 
 **问题。** 窗口会用本人的语言说明出了什么问题：无法连接服务器；账号未开通（请开通）；这台电脑属于另一个账号；服务器不保存电脑（缺少 `TIMEVAULT_CLIENT_ROOT` 或不在登记表中）；账号空间已用完。电脑上的 `client.log` 和主机的日志有详细信息；所有者可以在电脑的"备份"页面上看到它的任务。
 

@@ -4,6 +4,34 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.5.1
+
+Faults of the client for people's computers that a review of 1.5.0 found before it was given to anybody, and what was missing from the decisions (client-plan.md, 3.9).
+
+### Fixed
+
+- **After a take-over nothing could be restored:** the folders are switched off then, and a restore of a folder that is off was canceled. Only backups are now.
+- **A restore of more than ten minutes was cut off,** and so was a single file that took longer; nothing went on where it stopped. There is no limit for the whole any more, and a download goes on after a break.
+- **One lost call ended a backup,** a notebook that slept for two minutes lost its job, and the next try came only after the whole interval. Calls are made again for about 20 minutes, a job may be silent for 30, and a scheduled backup that failed is tried again after 5 minutes, then 15, 30, 60 and so on.
+- **What an interrupted backup had stored was deleted within 6 hours,** so a first backup that was interrupted began anew. It stays for a week now; content that the catalog never heard of is found and swept too.
+- **The program did not start on battery, ended when the power was unplugged, and ended after three days,** because of the defaults of the Task Scheduler.
+- **The form of a folder** saved the old limit when a lower one was confirmed, and lost what was typed when the state changed. A folder that is gone can be switched off.
+- **The Computers page** showed a computer as offline while it ran a long backup, and as just heard of after each maintenance although it was off; the maintenance also made the host forget the restore folder of the computer.
+- **The real folders of a computer** were shown to an administrator with whom a folder was shared, and not to its owner.
+- **Files that are only in the cloud (OneDrive)** were to be left out only with a snapshot, which the client does not make: a backup would have downloaded them.
+
+### Added
+
+- **Sharing a folder of a computer:** its owner says on the host's Backups page (**Share**) who else may see it, administrators included; `PUT /api/v1/client-sources/{id}/access`. A restore writes to the owner's computer, so it needs **Back up** there.
+- **Signed releases** ([ADR 0023](./adr/0023-signed-releases.md)): the computers update themselves over http too, and take only a newer program with the signature of a release. `scripts\release.ps1` signs with the release key (`TIMEVAULT_RELEASE_KEY`).
+- **Verify** for the recovery points of a computer, and the **cleanup of a computer's own shared folder (NAS)**, where the content of deleted versions stayed for good before.
+- A new folder is proposed with a backup a day, 180 days for deleted files and the excludes of the servers. An address without `http://` or `https://` is tried with both.
+
+### Upgrading
+
+1. Put the line `TIMEVAULT_RELEASE_KEY=<file>` into `.env` of the build computer (runbook.md, **Making a release**) and release as before. The servers of 1.2.1 and later take the release; there is no migration besides those of 1.3.0 and 1.4.0.
+2. A program of 1.4.0 or 1.5.0 on a person's computer is replaced by hand once. Switch **Start with Windows** off and on again in its window, so that the scheduled task is made anew.
+
 ## 1.5.0
 
 The live view, the search and an immediate "Back up now" of people's computers (client-plan.md, 3.8).
@@ -627,6 +655,34 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.5.1
+
+在交给任何人使用之前，对 1.5.0 的检查发现了个人电脑客户端的一些错误，以及决定中尚未实现的部分（client-plan.md 第 3.9 节）。
+
+### 修复
+
+- **接管之后什么都恢复不了：** 那时文件夹都处于关闭状态，而已关闭文件夹的恢复会被取消。现在只有备份会被取消。
+- **超过十分钟的恢复会被切断，** 单个文件耗时更长时也一样，而且不会从中断处继续。现在整体没有时间限制，下载中断后会接着进行。
+- **丢失一次调用就会结束备份，** 笔记本睡眠两分钟就会失去任务，而且要等整个周期才会重试。现在调用会在约 20 分钟内重发，任务可以沉默 30 分钟，失败的计划备份会在 5 分钟后重试，然后是 15、30、60 分钟，依此类推。
+- **被中断的备份已存的内容会在 6 小时内被删除，** 所以被中断的首次备份要从头开始。现在会保留一周；目录库从未登记过的内容也会被发现并清扫。
+- **用电池时程序不启动，拔掉电源就结束，运行三天后也会结束，** 原因是任务计划程序的默认设置。
+- **文件夹表单**在确认降低上限后保存的是旧上限，并且状态变化时会丢失已输入的内容。已不存在的文件夹现在可以关闭。
+- **个人电脑页面**在电脑运行长时间备份时显示离线，而在每次维护之后，即使电脑关机也显示刚刚在线；维护还会让主机忘记电脑的恢复文件夹。
+- **电脑的真实文件夹**会显示给被共享的管理员，却不显示给所有者。
+- **仅在云端的文件（OneDrive）**只有在使用快照时才会被跳过，而客户端不创建快照：备份会把它们全部下载下来。
+
+### 新增
+
+- **共享电脑的文件夹：** 所有者在主机的"备份"页面上（**共享**）决定还有谁可以看到它，包括管理员；`PUT /api/v1/client-sources/{id}/access`。恢复会写到所有者的电脑上，所以在那里需要**备份**权限。
+- **带签名的发布版本**（[ADR 0023](./adr/0023-signed-releases.md)）：电脑通过 http 也会自动更新，并且只接受更新的、带发布签名的程序。`scripts\release.ps1` 用发布密钥（`TIMEVAULT_RELEASE_KEY`）签名。
+- 电脑恢复点的**校验**，以及**电脑自己共享文件夹（NAS）的清理**；以前被删除版本的内容会永远留在那里。
+- 新文件夹默认每天备份一次、已删除文件保留 180 天，并使用服务器的排除项。没有写 `http://` 或 `https://` 的地址会两种都试。
+
+### 升级
+
+1. 在构建用电脑的 `.env` 中加入 `TIMEVAULT_RELEASE_KEY=<文件>`（runbook.md，**制作发布**），然后照常发布。1.2.1 及以后的服务器会接受该发布；除 1.3.0 和 1.4.0 的迁移之外没有新的迁移。
+2. 个人电脑上 1.4.0 或 1.5.0 的程序需要手工替换一次。请在它的窗口中把**随 Windows 启动**关闭再打开，以重新创建计划任务。
 
 ## 1.5.0
 

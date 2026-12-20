@@ -4,7 +4,7 @@
   <legend>{{$p.T "access.title"}}</legend>
   <input type="hidden" name="access_set" value="1">
   {{if .Rev}}<input type="hidden" name="access_rev" value="{{.Rev}}">{{end}}
-  <p class="tv-muted tv-small">{{$p.T "access.hint"}}</p>
+  <p class="tv-muted tv-small">{{if .Hint}}{{$p.T .Hint}}{{else}}{{$p.T "access.hint"}}{{end}}</p>
   {{if not .Listed}}<p class="tv-alert tv-alert-warn" role="note">{{$p.T "access.directory_down"}}</p>{{end}}
   <div class="tv-access-levels">
     {{range .Columns}}{{$col := .}}
@@ -13,7 +13,7 @@
         <h4>{{$p.LevelLabel .Level}}</h4>
         <span class="tv-muted tv-small" data-access-count>{{$p.T "access.selected" .Count}}</span>
       </div>
-      <p class="tv-muted tv-small">{{$p.LevelHint .Level}}</p>
+      <p class="tv-muted tv-small">{{if .Hint}}{{$p.T .Hint}}{{else}}{{$p.LevelHint .Level}}{{end}}</p>
       <div class="tv-access-groups">
         {{if .AllowGuest}}<label class="tv-check"><input type="checkbox" name="{{.Field}}" value="guest" data-access-group{{if .Guest}} checked{{end}}> <span>{{$p.T "access.guest"}}</span></label>{{end}}
         <label class="tv-check"><input type="checkbox" name="{{.Field}}" value="everyone" data-access-group{{if .Everyone}} checked{{end}}> <span>{{$p.T "access.everyone"}}</span></label>

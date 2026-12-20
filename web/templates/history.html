@@ -98,7 +98,7 @@
     <button class="tv-btn tv-btn-primary" type="submit" name="scope" value="selected" data-needs-selection disabled>{{template "icon" "restore"}} {{$.T "history.restore_selected"}} <span class="tv-count" data-selection-count>0</span></button>
     <button class="tv-btn" type="submit" name="scope" value="folder">{{template "icon" "restore"}} {{if .Rel}}{{$.T "history.restore_folder"}}{{else}}{{$.T "history.restore_all"}}{{end}}</button>
     {{if gt .List.Pager.Pages 1}}<span class="tv-muted tv-small">{{$.T "history.select_page_note"}}</span>{{end}}
-    {{else if not .RestoreEnabled}}<span class="tv-muted tv-small">{{$.T "history.restore_disabled"}}</span>
+    {{else if not .RestoreEnabled}}<span class="tv-muted tv-small">{{$.T .RestoreWhy}}</span>
     {{end}}
   </div>
 

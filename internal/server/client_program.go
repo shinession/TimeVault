@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"timevault/internal/clientapi"
+	"timevault/internal/update"
 )
 
 // The program that the host offers to its computers (docs/client-plan.md, 3.7): the program of the server is also the
-// client, so a computer whose version is not the one of its host downloads it from there, checks its SHA-256 and size,
-// and replaces itself. Only a signed-in computer may ask.
+// client, so a computer with an older version than its host downloads it from there, checks its SHA-256, its size and the
+// signature of the release (internal/update, sign.go), and replaces itself. Only a signed-in computer may ask.
 
 // programInfo is the SHA-256 of the offered program, kept as long as the file has the same size and time.
 type programInfo struct {
@@ -23,6 +24,8 @@ type programInfo struct {
 	size    int64
 	modTime time.Time
 	sha256  string
+	// signed says that the program is a signed release of the version of this server.
+	signed bool
 }
 
 // errNoProgram: this server offers no program to its computers.
@@ -55,9 +58,28 @@ func (s *Server) programFile() (*os.File, clientapi.ProgramAnswer, error) {
 			f.Close()
 			return nil, clientapi.ProgramAnswer{}, err
 		}
-		p.size, p.modTime, p.sha256 = st.Size(), st.ModTime(), hex.EncodeToString(sum.Sum(nil))
+		keys := s.opts.ReleaseKeys
+		if keys == nil {
+			keys = update.ReleaseKeys()
+		}
+		err := update.VerifyOpen(f, s.opts.Version, keys)
+		if err != nil {
+			s.log.Warn("the program of this server is not a signed release, so the computers that it keeps do not take it: release it with scripts\\release.ps1 and the release key",
+				"reason", err)
+		}
+		p.size, p.modTime, p.sha256, p.signed = st.Size(), st.ModTime(), hex.EncodeToString(sum.Sum(nil)), err == nil
 	}
-	return f, clientapi.ProgramAnswer{Version: s.opts.Version, SHA256: p.sha256, Size: p.size}, nil
+	return f, clientapi.ProgramAnswer{Version: s.opts.Version, SHA256: p.sha256, Size: p.size, Signed: p.signed}, nil
+}
+
+// offers says whether this server has a program for its computers, and whether it is a signed release, the only kind they take.
+func (s *Server) offers() (program, signed bool) {
+	f, answer, err := s.programFile()
+	if err != nil {
+		return false, false
+	}
+	f.Close()
+	return true, answer.Signed
 }
 
 // clientProgram says which program the host offers.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"timevault/internal/access"
 	"timevault/internal/audit"
 	"timevault/internal/backup"
 	"timevault/internal/catalog"
@@ -232,6 +233,27 @@ func (h *Host) UpdateSource(ctx context.Context, token string, id int64, req Sou
 		h.maintainSoon(pc, id)
 	}
 	return src, nil
+}
+
+// SetAccess replaces who besides its owner may see a folder of a client, for actor: the owner, on the pages of this server.
+// authorize is asked with the grants as they are stored when the change is made.
+func (h *Host) SetAccess(ctx context.Context, pc cluster.PC, actor string, id int64, list access.List, authorize func(current access.List) error) error {
+	pool, err := h.ready(ctx, pc)
+	if err != nil {
+		return err
+	}
+	before, err := catalog.NewStore(pool).SetAccess(ctx, id, list, authorize)
+	if errors.Is(err, catalog.ErrNotFound) {
+		return ErrNoSuchSource
+	}
+	if err != nil {
+		return err
+	}
+	if !before.Equal(list) {
+		_ = audit.New(pool, h.log).Record(ctx, audit.Event{Actor: actor, Action: audit.ActionSourceUpdate, TargetType: "source",
+			TargetID: fmt.Sprint(id), SourceID: &id, Detail: map[string]any{"access": map[string]any{"old": before.Spec(), "new": list.Spec()}, "client": pc.Name}})
+	}
+	return nil
 }
 
 // lowered says whether a limit (nil: none) is lower than before.

@@ -14,7 +14,6 @@ import (
 
 	"timevault/internal/catalog"
 	"timevault/internal/pathutil"
-	"timevault/internal/platform"
 	"timevault/internal/repository"
 )
 
@@ -30,6 +29,8 @@ const (
 	kindFile itemKind = iota
 	kindDir
 	kindSpecial
+	// kindCloud is a file that a cloud service keeps elsewhere: its name, size and time are here, its content is not.
+	kindCloud
 )
 
 // item is one directory entry as listed from disk.
@@ -133,7 +134,7 @@ func (sc *scan) fromLive(it *item, rel string, info os.FileInfo) os.FileInfo {
 	if err != nil || now.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return info
 	}
-	it.live, it.attrs = true, platform.FileAttributes(now)
+	it.live, it.attrs = true, sc.e.attrsOf(now)
 	return now
 }
 
@@ -189,14 +190,14 @@ func (sc *scan) readDir(rel string, live bool) ([]item, error) {
 		if err != nil {
 			continue // vanished between listing and stat
 		}
-		it := item{name: name, key: pathutil.NameKey(name), attrs: platform.FileAttributes(info), live: live}
+		it := item{name: name, key: pathutil.NameKey(name), attrs: sc.e.attrsOf(info), live: live}
 		if !live {
 			info = sc.fromLive(&it, rel, info)
 		}
 		mode := info.Mode()
 		switch {
-		case it.live && mode.IsRegular() && it.attrs&cloudOnlyAttrs != 0:
-			it.kind, it.reason = kindSpecial, "only in the cloud, not on this computer"
+		case (it.live || sc.e.skipCloud) && mode.IsRegular() && it.attrs&cloudOnlyAttrs != 0:
+			it.kind, it.size, it.mtimeNS, it.reason = kindCloud, info.Size(), info.ModTime().UnixNano(), "only in the cloud, not on this computer"
 		case mode&(os.ModeSymlink|os.ModeIrregular) != 0:
 			it.kind, it.reason = kindSpecial, "reparse point (junction or symlink) is not followed"
 		case tooDeep:
@@ -245,6 +246,18 @@ func (sc *scan) plan(s *slot) {
 		}
 		s.final = base
 		s.change = sc.newChange(s, base)
+	case kindCloud:
+		// The content is not here to be read. A file that was backed up while it was is unchanged when its size and time are;
+		// otherwise its last version is kept, as for a file that cannot be read.
+		if s.has && !prev.IsDir && prev.State == catalog.VersionOK {
+			if prev.Size != it.size || prev.MTimeNS != it.mtimeNS {
+				sc.stats.SkippedCount++
+				sc.warn("%s: not captured (%s); the previous version is kept", it.name, it.reason)
+			}
+			s.final = prev
+			return
+		}
+		fallthrough
 	case kindSpecial:
 		sc.stats.SkippedCount++
 		sc.warn("%s: %s", it.name, it.reason)

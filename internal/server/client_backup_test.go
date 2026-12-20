@@ -91,17 +91,26 @@ func (c *computer) backup(t *testing.T, scheduled bool) (catalog.Point, error) {
 	if err := c.conn.Call(ctx, clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: c.source, Scheduled: scheduled}, &started); err != nil {
 		t.Fatal(err)
 	}
+	// A claim is busy while the host sweeps the repository, for example after a limit was lowered: the program asks again with
+	// its next sync.
 	var claim clientapi.JobClaimAnswer
-	if err := c.conn.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: started.Job.ID}, &claim); err != nil {
-		t.Fatal(err)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		err := c.conn.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: started.Job.ID}, &claim)
+		if err == nil {
+			break
+		}
+		var api *client.APIError
+		if !errors.As(err, &api) || api.Key != clientapi.ErrBusy || time.Now().After(deadline) {
+			t.Fatal(err)
+		}
 	}
-	var repo backup.Repository = client.NewRepository(c.conn, claim.Job.ID)
+	var repo backup.Repository = client.NewRepository(ctx, c.conn, claim.Job.ID)
 	var protected []string
 	if c.repo != nil {
 		repo, protected = c.repo, []string{c.repo.Root()}
 	}
 	eng := backup.New(backup.Config{Catalog: client.NewCatalog(c.conn, claim.Job.ID, claim.Source.ID), Repository: repo, Protected: protected})
-	rep := client.NewJobReporter(c.conn, claim.Job.ID, 0)
+	rep := client.NewJobReporter(ctx, c.conn, claim.Job.ID, 0)
 	p, runErr := eng.Run(ctx, claim.Source.ID, backup.RunOptions{SkipUnchanged: claim.Job.Scheduled}, rep)
 	if err := rep.Flush(ctx); err != nil {
 		t.Fatalf("the last report: %v", err)
@@ -464,11 +473,11 @@ func TestAComputerRestoresFromItsHost(t *testing.T) {
 	if err := c.conn.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: job.ID}, &claim); err != nil {
 		t.Fatal(err)
 	}
-	m, err := client.NewRestorer(c.conn, claim.Job.ID, claim.Source.ID, client.NewRepository(c.conn, claim.Job.ID), restores, nil)
+	m, err := client.NewRestorer(c.conn, claim.Job.ID, claim.Source.ID, client.NewRepository(ctx, c.conn, claim.Job.ID), restores, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep := client.NewJobReporter(c.conn, claim.Job.ID, 0)
+	rep := client.NewJobReporter(ctx, c.conn, claim.Job.ID, 0)
 	res, err := m.Execute(ctx, claim.Job.ID, *claim.Job.Restore, rep.Restore())
 	if err != nil {
 		t.Fatalf("the restore on the computer: %v", err)

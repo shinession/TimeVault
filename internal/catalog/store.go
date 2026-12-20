@@ -288,6 +288,31 @@ func (s *Store) UpdateSource(ctx context.Context, id int64, u SourceUpdate) (Sou
 	return src, nil
 }
 
+// SetAccess replaces who may do what with a source and nothing else, so that it cannot undo a change of its settings that is
+// made at the same moment. authorize is called with the grants as they are stored, as SourceUpdate.Authorize is.
+func (s *Store) SetAccess(ctx context.Context, id int64, list access.List, authorize func(current access.List) error) (before access.List, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var locked int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM sources WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&locked); errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		} else if err != nil {
+			return fmt.Errorf("catalog: lock the source: %w", err)
+		}
+		current, err := readAccess(ctx, tx, `WHERE source_id = $1`, id)
+		if err != nil {
+			return err
+		}
+		before = current[id]
+		if authorize != nil {
+			if err := authorize(before); err != nil {
+				return err
+			}
+		}
+		return writeAccess(ctx, tx, id, list)
+	})
+	return before, err
+}
+
 // RunEnd describes how a backup run ended, for the scheduler.
 type RunEnd struct {
 	// Duration is how long the run took; zero leaves the recorded duration as it is.

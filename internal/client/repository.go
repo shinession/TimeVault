@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -30,9 +28,13 @@ import (
 type Repository struct {
 	conn *Conn
 	job  int64
+	// ctx ends the calls that the engine makes without a context of their own: it is the one of the job.
+	ctx context.Context
 
 	mu    sync.Mutex
 	known map[repository.Hash]int64
+	// full: the host refused content because the account has used its space or its disk is full.
+	full bool
 }
 
 var (
@@ -40,9 +42,25 @@ var (
 	_ restore.Repository = (*Repository)(nil)
 )
 
-// NewRepository is the repository for a job that the computer claimed.
-func NewRepository(conn *Conn, job int64) *Repository {
-	return &Repository{conn: conn, job: job, known: map[repository.Hash]int64{}}
+// NewRepository is the repository for a job that the computer claimed; ctx is the one of the job.
+func NewRepository(ctx context.Context, conn *Conn, job int64) *Repository {
+	return &Repository{conn: conn, job: job, ctx: ctx, known: map[repository.Hash]int64{}}
+}
+
+// Full says whether the host had no room for the content of the job: trying again soon would not help.
+func (r *Repository) Full() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.full
+}
+
+// noteFull remembers an answer that there is no room.
+func (r *Repository) noteFull(key string) {
+	if key == clientapi.ErrQuota || key == clientapi.ErrNoSpace {
+		r.mu.Lock()
+		r.full = true
+		r.mu.Unlock()
+	}
 }
 
 // headPool keeps the buffers of the first bytes of a file, which decide whether it is stored whole or in pieces.
@@ -50,9 +68,6 @@ var headPool = sync.Pool{New: func() any { b := make([]byte, clientapi.ChunkThre
 
 // piecesAtOnce is how many pieces are asked about together: at most 16 of 4 MiB are held at a time.
 const piecesAtOnce = 16
-
-// callTimeout bounds a call that the engine makes without a context.
-const callTimeout = time.Minute
 
 func (r *Repository) remember(h repository.Hash, size int64) {
 	r.mu.Lock()
@@ -62,26 +77,13 @@ func (r *Repository) remember(h repository.Hash, size int64) {
 
 // upload sends the bytes of an object, a piece or a list.
 func (r *Repository) upload(ctx context.Context, op string, h repository.Hash, data []byte) (bool, error) {
-	url := strings.TrimRight(r.conn.Base, "/") + clientapi.Path + op + "?job=" + strconv.FormatInt(r.job, 10) + "&hash=" + h.String()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
-	if err != nil {
-		return false, err
-	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Authorization", "Bearer "+r.conn.Token)
-	resp, err := r.conn.http().Do(req)
-	if err != nil {
-		return false, fmt.Errorf("client: upload %s: %w", op, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return false, apiError(resp)
-	}
 	var a clientapi.ContentPutAnswer
-	if err := decode(resp.Body, &a); err != nil {
-		return false, fmt.Errorf("client: the answer to %s: %w", op, err)
+	err := r.conn.exchange(ctx, op+"?job="+strconv.FormatInt(r.job, 10)+"&hash="+h.String(), "application/octet-stream", data, uploadTimeout, &a)
+	var api *APIError
+	if errors.As(err, &api) {
+		r.noteFull(api.Key)
 	}
-	return a.Created, nil
+	return a.Created, err
 }
 
 // Put stores everything read from rd, as repository.Store.Put of a repository with pieces does, and says what was new.
@@ -207,10 +209,8 @@ func (r *Repository) stat(h repository.Hash) (int64, error) {
 	if ok {
 		return size, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
 	var a clientapi.ContentStatAnswer
-	if err := r.conn.Call(ctx, clientapi.OpContentStat, clientapi.ContentStatRequest{Job: r.job, Objects: []string{h.String()}}, &a); err != nil {
+	if err := r.conn.Call(r.ctx, clientapi.OpContentStat, clientapi.ContentStatRequest{Job: r.job, Objects: []string{h.String()}}, &a); err != nil {
 		return 0, err
 	}
 	size, ok = a.Sizes[h.String()]
@@ -229,9 +229,7 @@ func (r *Repository) Check(h repository.Hash) (int64, error) { return r.stat(h) 
 
 // Barrier asks the host to make what was stored durable.
 func (r *Repository) Barrier() error {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	return r.conn.Call(ctx, clientapi.OpContentBarrier, clientapi.JobContentRequest{Job: r.job}, nil)
+	return r.conn.Call(r.ctx, clientapi.OpContentBarrier, clientapi.JobContentRequest{Job: r.job}, nil)
 }
 
 // CleanTmp does nothing: the computer has no temporary files of the repository; the host cleans its own.
@@ -239,27 +237,27 @@ func (r *Repository) CleanTmp(time.Duration) (int, error) { return 0, nil }
 
 // Health asks the host whether it can take content now (its disk, and the space of the account).
 func (r *Repository) Health() repository.Health {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
 	var a clientapi.ContentHealthAnswer
-	if err := r.conn.Call(ctx, clientapi.OpContentHealth, clientapi.JobContentRequest{Job: r.job}, &a); err != nil {
+	if err := r.conn.Call(r.ctx, clientapi.OpContentHealth, clientapi.JobContentRequest{Job: r.job}, &a); err != nil {
 		return repository.Health{Detail: err.Error()}
 	}
+	r.noteFull(a.Key)
 	return repository.Health{OK: a.OK, Detail: a.Detail}
 }
 
-// Open reads an object from the host, for a restore. The reader asks the host when it is first read, and again from the
-// place it was moved to after a Seek, so a restore that is cut off goes on where it stopped.
+// Open reads an object from the host, for a restore. The reader asks the host when it is first read, again from the place
+// it was moved to after a Seek, and again from where it was when the download broke, so that a large file is not started anew.
 func (r *Repository) Open(h repository.Hash) (io.ReadSeekCloser, error) {
 	size, err := r.stat(h)
 	if err != nil {
 		return nil, err
 	}
-	return &remoteObject{conn: r.conn, hash: h, size: size}, nil
+	return &remoteObject{ctx: r.ctx, conn: r.conn, hash: h, size: size}, nil
 }
 
 // remoteObject is an object of the host read over HTTP with Range.
 type remoteObject struct {
+	ctx  context.Context
 	conn *Conn
 	hash repository.Hash
 	size int64
@@ -271,19 +269,44 @@ func (o *remoteObject) Read(p []byte) (int, error) {
 	if o.pos >= o.size {
 		return 0, io.EOF
 	}
-	if o.body == nil {
-		body, err := o.conn.Download(context.Background(), o.hash, o.pos)
-		if err != nil {
-			return 0, err
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n := 0
+	err := o.conn.retry(o.ctx, func() error {
+		if o.body == nil {
+			body, err := o.conn.Download(o.ctx, o.hash, o.pos)
+			if err != nil {
+				return err
+			}
+			o.body = body
 		}
-		o.body = body
-	}
-	n, err := o.body.Read(p)
-	o.pos += int64(n)
-	if errors.Is(err, io.EOF) && o.pos < o.size {
-		err = io.ErrUnexpectedEOF
-	}
+		var err error
+		if n, err = o.body.Read(p); n > 0 {
+			o.pos += int64(n)
+			if err != nil {
+				o.drop() // the next read asks for the rest
+			}
+			return nil
+		}
+		if err == nil {
+			return nil
+		}
+		o.drop()
+		if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF // the file goes on after this
+		}
+		return err
+	})
 	return n, err
+}
+
+// drop gives the download up.
+func (o *remoteObject) drop() {
+	if o.body != nil {
+		_ = o.body.Close()
+		o.body = nil
+	}
 }
 
 func (o *remoteObject) Seek(offset int64, whence int) (int64, error) {
@@ -301,18 +324,15 @@ func (o *remoteObject) Seek(offset int64, whence int) (int64, error) {
 	if pos < 0 {
 		return 0, errors.New("client: negative position")
 	}
-	if pos != o.pos && o.body != nil {
-		_ = o.body.Close()
-		o.body = nil
+	if pos != o.pos {
+		o.drop()
 	}
 	o.pos = pos
 	return pos, nil
 }
 
 func (o *remoteObject) Close() error {
-	if o.body != nil {
-		return o.body.Close()
-	}
+	o.drop()
 	return nil
 }
 

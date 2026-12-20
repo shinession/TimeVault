@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -28,11 +30,20 @@ import (
 // reports while it runs (Report) and says how it ended (Finish). While it runs, the host holds the source lock of the folder
 // in the schema of the client and, when the content is on this server, the shared side of the gate of the sweep of the
 // repository of the client, so that neither another backup of the folder nor the deletion of unreferenced content can come
-// in between. A job that is not reported for ReportWithin is ended as failed (CheckReports, Run).
+// in between. A job that is not reported for ReportWithin is ended as failed (CheckReports, Run), and a job of a computer that
+// says that it runs none is ended at once (Sync).
+//
+// The host runs the verification of a client whose content is on this server itself (verify.go); the verification and the
+// cleanup of a computer's own shared folder are jobs of the computer, because only it reaches that folder.
 
 const (
-	// ReportWithin is how long a running job of a client may go without a report before the host ends it.
-	ReportWithin = 2 * time.Minute
+	// ReportWithin is how long a running job of a client may go without a report before the host ends it. It is long enough
+	// for a notebook that sleeps for a while or changes its network to go on with its backup (client.Conn tries its calls
+	// again); a computer that starts again says at once that it runs nothing (Presence.Idle).
+	ReportWithin = 30 * time.Minute
+	// silentFor is how long a computer may be silent before a job that is canceled on the pages is ended here, and before a
+	// job is believed to be lost when the computer says that it runs none.
+	silentFor = time.Minute
 	// checkEvery is how often Run looks for jobs that are not reported.
 	checkEvery = 15 * time.Second
 	// The limits of one report.
@@ -42,6 +53,8 @@ const (
 	maxJobError     = 1000
 	// finishTimeout bounds the end of a job, which must happen even when the call that asked for it is gone.
 	finishTimeout = 30 * time.Second
+	// abortTimeout bounds the removal of what an unfinished recovery point wrote, which takes long after a large first backup.
+	abortTimeout = 4 * time.Minute
 	// maxOffered is how many queued jobs one Sync offers; the others follow.
 	maxOffered = 20
 )
@@ -63,9 +76,14 @@ var (
 	ErrJobNotRunning = errors.New("host: the job does not run for this computer any more; stop it")
 )
 
-// clientKinds are the kinds of job that a computer runs itself: backups and restores. A verification of a client's own
-// shared folder is still to come.
-var clientKinds = []string{jobs.KindBackup, jobs.KindRestore}
+// clientKinds are the kinds of job that a computer runs itself: backups and restores, and, when its content is in its own
+// shared folder, which the host does not reach, the verifications and cleanups of that folder.
+func clientKinds(pc cluster.PC) []string {
+	if pc.Storage == cluster.StorageFolder {
+		return []string{jobs.KindBackup, jobs.KindRestore, jobs.KindVerify, jobs.KindPrune}
+	}
+	return []string{jobs.KindBackup, jobs.KindRestore}
+}
 
 // backupParams are the parameters of a backup job, as the service writes them, so that the pages read both the same way.
 type backupParams struct {
@@ -97,6 +115,19 @@ type running struct {
 	ops sync.WaitGroup
 	// cancel says that somebody stopped the job on the pages; the next report tells the computer.
 	cancel bool
+	// claimCall is the call that claimed the job; lastCall and lastAnswer are the last call that wrote the catalog and what
+	// it was answered, so that a call that the computer sends again is not done twice.
+	claimCall  string
+	lastCall   string
+	lastAnswer any
+	// crowded says that content of the job was refused for lack of space (content.go).
+	crowded atomic.Bool
+}
+
+// ended is a job that a computer finished: the same finish again, sent because its answer was lost, is accepted.
+type ended struct {
+	job   int64
+	state string
 }
 
 // gateOf is the gate of the sweep of the repository of a client.
@@ -163,13 +194,19 @@ func (h *Host) Queued(ctx context.Context, pc cluster.PC) ([]jobs.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	return jobs.Queued(ctx, pool, clientKinds, maxOffered)
+	return jobs.Queued(ctx, pool, clientKinds(pc), maxOffered)
 }
 
 // Claim gives a queued job of the client of a sign-in to its computer to run: the host takes the source lock of the folder
 // and, with the content on this server, the shared side of the gate of the sweep, and marks the job running. A computer runs
 // one job at a time; ErrBusy says to ask again later.
 func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, catalog.Source, error) {
+	return h.ClaimCall(ctx, token, jobID, "")
+}
+
+// ClaimCall is Claim for a call with a name: the same call again, sent because its answer was lost, gets the job that it
+// claimed the first time.
+func (h *Host) ClaimCall(ctx context.Context, token string, jobID int64, call string) (jobs.Job, catalog.Source, error) {
 	pc, err := h.Client(ctx, token)
 	if err != nil {
 		return jobs.Job{}, catalog.Source{}, err
@@ -179,12 +216,17 @@ func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, 
 		return jobs.Job{}, catalog.Source{}, err
 	}
 	// The place of the client is taken before the database is asked, so that two claims of one computer cannot both win.
-	r := &running{pc: pc, pool: pool}
+	r := &running{pc: pc, pool: pool, claimCall: call}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	h.jobsMu.Lock()
-	if h.active[pc.Name] != nil {
+	if has := h.active[pc.Name]; has != nil {
 		h.jobsMu.Unlock()
+		has.mu.Lock()
+		defer has.mu.Unlock()
+		if call != "" && has.claimCall == call && has.job.ID == jobID && !has.done {
+			return has.job, has.src, nil
+		}
 		return jobs.Job{}, catalog.Source{}, ErrBusy
 	}
 	h.active[pc.Name] = r
@@ -204,7 +246,7 @@ func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, 
 		return jobs.Job{}, catalog.Source{}, ErrNoSuchJob
 	case err != nil:
 		return jobs.Job{}, catalog.Source{}, err
-	case job.State != jobs.StateQueued || (job.Kind != jobs.KindBackup && job.Kind != jobs.KindRestore) || job.SourceID == nil:
+	case job.State != jobs.StateQueued || !slices.Contains(clientKinds(pc), job.Kind) || job.SourceID == nil:
 		return jobs.Job{}, catalog.Source{}, ErrNotQueued
 	}
 	cat := catalog.NewStore(pool)
@@ -212,8 +254,9 @@ func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, 
 	if err != nil {
 		return jobs.Job{}, catalog.Source{}, err
 	}
-	if !src.Enabled {
-		// The folder was switched off after the job was queued, for example by a take-over: the job does not run.
+	if !src.Enabled && job.Kind == jobs.KindBackup {
+		// The folder was switched off after the backup was queued, for example by a take-over: it does not run. A restore from a
+		// folder that is off does: it is how the files of the old computer come to the new one.
 		if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'canceled', error = 'the folder was switched off', finished_at = now()
 			WHERE id = $1 AND state = 'queued'`, job.ID); err != nil {
 			return jobs.Job{}, catalog.Source{}, err
@@ -364,11 +407,29 @@ func (h *Host) Report(ctx context.Context, token string, jobID int64, rep Report
 		}
 	}
 	r.last = h.now()
+	h.seen(ctx, r.pc.Name)
 	return r.cancel, nil
 }
 
+// seen records in the register that a client is there, at most every seenEvery: while a computer runs a long job it does not
+// sync, and it would look offline.
+func (h *Host) seen(ctx context.Context, name string) {
+	now := h.now()
+	h.seenMu.Lock()
+	if last, ok := h.seenAt[name]; ok && now.Sub(last) < seenEvery {
+		h.seenMu.Unlock()
+		return
+	}
+	h.seenAt[name] = now
+	h.seenMu.Unlock()
+	if err := h.reg.TouchPC(ctx, name); err != nil && ctx.Err() == nil {
+		h.log.Warn("that a client is there could not be recorded", "client", name, "error", err)
+	}
+}
+
 // CancelJob stops a job of a client for actor, a person on the pages who may: a queued job is canceled at once, a running
-// one when the computer next reports (Report). It says whether there was something to stop.
+// one when the computer next reports (Report), or at once when the computer has been silent for silentFor. It says whether
+// there was something to stop.
 func (h *Host) CancelJob(ctx context.Context, pc cluster.PC, actor string, jobID int64) (bool, error) {
 	pool, err := h.ready(ctx, pc)
 	if err != nil {
@@ -387,8 +448,16 @@ func (h *Host) CancelJob(ctx context.Context, pc cluster.PC, actor string, jobID
 			r.mu.Lock()
 			if !r.done && r.job.ID == jobID {
 				r.cancel, stopped = true, true
+				if h.now().Sub(r.last) > silentFor {
+					if err := h.end(ctx, r, OutcomeCanceled, "canceled; the computer did not answer", nil); err != nil {
+						h.log.Error("a canceled job of a client could not be ended", "client", pc.Name, "job", jobID, "error", err)
+					}
+				}
 			}
 			r.mu.Unlock()
+		}
+		if !stopped {
+			stopped = h.cancelVerify(pc.Name, jobID)
 		}
 	}
 	if stopped {
@@ -411,13 +480,15 @@ const (
 	OutcomeCanceled = "canceled"
 )
 
-// Outcome is how the computer says a job ended. PointID is the point that a backup committed; Restore is what a restore
-// did.
+// Outcome is how the computer says a job ended. PointID is the point that a backup committed; Restore is what a restore did,
+// Verify what a verification found and Sweep what a cleanup of the computer's own shared folder freed.
 type Outcome struct {
 	State   string
 	Error   string
 	PointID int64
 	Restore *restore.Result
+	Verify  *backup.VerifyResult
+	Sweep   *backup.SweepStats
 }
 
 // Finish ends the job that the computer ran: its result is recorded, an unfinished recovery point of the folder is removed,
@@ -436,15 +507,40 @@ func (h *Host) Finish(ctx context.Context, token string, jobID int64, out Outcom
 		out.Error = out.Error[:maxJobError]
 	}
 	r, err := h.runningJob(ctx, token, jobID)
+	if errors.Is(err, ErrJobNotRunning) {
+		if pc, perr := h.Client(ctx, token); perr == nil {
+			h.jobsMu.Lock()
+			last := h.finished[pc.Name]
+			h.jobsMu.Unlock()
+			if last.job == jobID && last.state == out.State {
+				return nil // the same finish again: the answer to the first was lost
+			}
+		}
+		return err
+	}
 	if err != nil {
 		return err
 	}
 	defer r.mu.Unlock()
-	if r.job.Kind == jobs.KindRestore {
+	if err := h.finish(ctx, r, out); err != nil {
+		return err
+	}
+	h.jobsMu.Lock()
+	h.finished[r.pc.Name] = ended{job: jobID, state: out.State}
+	h.jobsMu.Unlock()
+	return nil
+}
+
+// finish ends a running job as the computer said, with r.mu held.
+func (h *Host) finish(ctx context.Context, r *running, out Outcome) error {
+	if r.job.Kind != jobs.KindBackup {
 		if out.State == OutcomeUnchanged {
-			return fmt.Errorf("%w: a restore does not end unchanged", ErrInvalid)
+			return fmt.Errorf("%w: a %s does not end unchanged", ErrInvalid, r.job.Kind)
 		}
-		return h.endRestore(ctx, r, out.State, out.Error, out.Restore)
+		if r.job.Kind == jobs.KindRestore {
+			return h.endRestore(ctx, r, out.State, out.Error, out.Restore)
+		}
+		return h.endFolderJob(ctx, r, out)
 	}
 	var point *catalog.Point
 	if out.State == OutcomeSucceeded {
@@ -463,11 +559,13 @@ func (h *Host) Finish(ctx context.Context, token string, jobID int64, out Outcom
 // end ends a running job, with r.mu held. It is used when the computer finishes the job, when the job was not reported for
 // too long, and when the host stops.
 func (h *Host) end(ctx context.Context, r *running, state, reason string, point *catalog.Point) error {
-	if r.job.Kind == jobs.KindRestore {
+	switch r.job.Kind {
+	case jobs.KindRestore:
 		return h.endRestore(ctx, r, state, reason, nil)
+	case jobs.KindVerify, jobs.KindPrune:
+		return h.endFolderJob(ctx, r, Outcome{State: state, Error: reason})
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
-	defer cancel()
+	base := context.WithoutCancel(ctx)
 	// No read of the catalog starts any more, and the ones that run are waited for before the lock is given back.
 	r.done = true
 	r.ops.Wait()
@@ -483,7 +581,14 @@ func (h *Host) end(ctx context.Context, r *running, state, reason string, point 
 			delete(h.active, r.pc.Name)
 		}
 		h.jobsMu.Unlock()
-		if sweepAfter && r.pc.Storage == cluster.StorageServer {
+		switch {
+		case r.crowded.Load():
+			// There was no room: what interrupted backups left is not worth keeping now.
+			h.background(func(ctx context.Context) {
+				var st MaintainStats
+				h.maintainPC(ctx, r.pc, 0, true, &st)
+			})
+		case sweepAfter:
 			h.maintainSoon(r.pc, r.src.ID)
 		}
 	}()
@@ -496,10 +601,23 @@ func (h *Host) end(ctx context.Context, r *running, state, reason string, point 
 		if state == OutcomeCanceled || state == OutcomeUnchanged {
 			pointState = catalog.StateAborted
 		}
-		if err := h.abortBuilding(ctx, cat, r, pointState, reason); err != nil {
+		actx, cancel := context.WithTimeout(base, abortTimeout)
+		if err := h.abortBuilding(actx, cat, r, pointState, reason); err != nil {
 			h.log.Error("an unfinished recovery point of a client could not be removed", "client", r.pc.Name, "job", r.job.ID, "error", err)
 		}
+		cancel()
+		if state != OutcomeUnchanged && r.pc.Storage == cluster.StorageServer {
+			// Pieces of a large file may be there without their list: the next sweep looks for them.
+			if repo, err := h.repoOf(r.pc); err == nil {
+				if err := repo.MarkChunks(); err != nil {
+					h.log.Warn("the pieces of an unfinished backup of a client could not be marked", "client", r.pc.Name, "error", err)
+				}
+			}
+		}
 	}
+	// Recording the end has its own time, so that a long removal does not leave the job marked running.
+	ctx, cancel := context.WithTimeout(base, finishTimeout)
+	defer cancel()
 	end := catalog.RunEnd{Duration: took}
 	if state == OutcomeSucceeded || state == OutcomeUnchanged {
 		end.WalkStarted = r.started
@@ -605,7 +723,7 @@ func (h *Host) CheckReports(ctx context.Context) int {
 	for _, r := range list {
 		r.mu.Lock()
 		if !r.done && r.lock != nil && h.now().Sub(r.last) > ReportWithin {
-			if err := h.end(ctx, r, OutcomeFailed, "the computer did not report for 2 minutes, so the job was ended", nil); err != nil {
+			if err := h.end(ctx, r, OutcomeFailed, fmt.Sprintf("the computer did not report for %d minutes, so the job was ended", ReportWithin/time.Minute), nil); err != nil {
 				h.log.Error("a job of a client that stopped reporting could not be ended", "client", r.pc.Name, "job", r.job.ID, "error", err)
 			}
 			ended++
@@ -613,6 +731,25 @@ func (h *Host) CheckReports(ctx context.Context) int {
 		r.mu.Unlock()
 	}
 	return ended
+}
+
+// endLost ends, as failed, the job that this host holds for a computer that says that it runs none: the program on it ended
+// without a word, for example because the computer was switched off. A job that was heard of a moment ago is left alone.
+func (h *Host) endLost(ctx context.Context, name string) {
+	h.jobsMu.Lock()
+	r := h.active[name]
+	h.jobsMu.Unlock()
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.done || r.lock == nil || h.now().Sub(r.last) <= silentFor {
+		return
+	}
+	if err := h.end(ctx, r, OutcomeFailed, "the program on the computer ended while the job ran", nil); err != nil {
+		h.log.Error("a job of a client that runs it no more could not be ended", "client", name, "job", r.job.ID, "error", err)
+	}
 }
 
 // Run ends the jobs that are not reported, and looks after the clients every MaintainEvery, until ctx ends.

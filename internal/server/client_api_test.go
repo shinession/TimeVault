@@ -336,7 +336,7 @@ func TestAClientRunsABackupJobOverTheProtocol(t *testing.T) {
 
 	var claim clientapi.JobClaimAnswer
 	if status := h.call(clientapi.OpJobClaim, clientapi.JobRequest{ID: started.Job.ID}, in.Token, &claim); status != http.StatusOK ||
-		claim.Job.ID != started.Job.ID || claim.Source.RootPath != docs.RootPath || claim.ReportWithin != 120 {
+		claim.Job.ID != started.Job.ID || claim.Source.RootPath != docs.RootPath || claim.ReportWithin != 1800 {
 		t.Fatalf("jobs/claim = %d %+v", status, claim)
 	}
 	var e clientapi.Error

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"timevault/internal/access"
 	"timevault/internal/audit"
 	"timevault/internal/auth"
 	"timevault/internal/restore"
@@ -79,9 +78,10 @@ func (s *Server) handleRestorePreview(w http.ResponseWriter, r *http.Request, se
 		s.handleErr(w, r, err)
 		return
 	}
-	// Whoever may browse a folder may restore from it (into the restore folder, never over the originals).
-	if _, err := act.source(r.Context(), sess, req.SourceID, access.Browse); err != nil {
-		s.folderRefused(w, r, sess, req.SourceID, access.Browse, err)
+	// Whoever may browse a folder may restore from it (into the restore folder, never over the originals); on a person's
+	// computer it takes more (actions.restoreLevel).
+	if _, err := act.source(r.Context(), sess, req.SourceID, act.restoreLevel()); err != nil {
+		s.folderRefused(w, r, sess, req.SourceID, act.restoreLevel(), err)
 		return
 	}
 	if r.PostFormValue("scope") == "folder" {
@@ -105,8 +105,8 @@ func (s *Server) handleRestoreStart(w http.ResponseWriter, r *http.Request, sess
 		s.handleErr(w, r, err)
 		return
 	}
-	if _, err := act.source(r.Context(), sess, req.SourceID, access.Browse); err != nil {
-		s.folderRefused(w, r, sess, req.SourceID, access.Browse, err)
+	if _, err := act.source(r.Context(), sess, req.SourceID, act.restoreLevel()); err != nil {
+		s.folderRefused(w, r, sess, req.SourceID, act.restoreLevel(), err)
 		return
 	}
 	job, err := act.startRestore(r.Context(), s.actor(r, sess), req, r.PostFormValue("token"), r.PostFormValue("idem"), r.PostFormValue("confirm_overwrite") != "")
@@ -201,7 +201,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, sess auth.S
 		d.NextURL = buildURL("/audit", "action", action, "before", events[len(events)-1].ID, "server", rc.name)
 	}
 	p := s.newPage(r, sess, "audit.title", "audit")
-	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
+	s.scopePage(p, sess, rc)
 	p.Data = d
 	s.render(w, r, "audit", http.StatusOK, p)
 }

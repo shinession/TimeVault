@@ -141,7 +141,7 @@ func TestTheReporterSendsLinesAsTheHostTakesThem(t *testing.T) {
 		mu.Unlock()
 		_, _ = w.Write([]byte(`{}`))
 	})
-	rep := NewJobReporter(conn, 7, 1<<40)
+	rep := NewJobReporter(context.Background(), conn, 7, 1<<40)
 	rep.Phase("scanning")
 	rep.Event("debug", "a\nb\x00c")
 	rep.Event("info", "  ")

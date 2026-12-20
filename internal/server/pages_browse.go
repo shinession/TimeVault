@@ -70,7 +70,7 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request, sess aut
 	}
 	ctx := r.Context()
 	p := s.newPage(r, sess, "explorer.title", "explorer")
-	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
+	s.scopePage(p, sess, rc)
 	if sel == nil {
 		p.Data = &explorerData{NoSources: true, Groups: groups, Server: rc.name, Unavailable: unavailable}
 		s.render(w, r, "explorer", http.StatusOK, p)
@@ -190,7 +190,9 @@ type historyData struct {
 	Listing        *service.HistoryList
 	DefaultDest    string
 	RestoreEnabled bool
-	IsLatest       bool
+	// RestoreWhy is the text key of why the visitor cannot restore here, when RestoreEnabled is false.
+	RestoreWhy string
+	IsLatest   bool
 	// List holds the controls (type filter, sort links, pager) of the folder listing.
 	List listView
 }
@@ -344,7 +346,7 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request, sess auth
 	}
 	ctx := r.Context()
 	p := s.newPage(r, sess, "history.title", "history")
-	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
+	s.scopePage(p, sess, rc)
 	if sel == nil {
 		p.Data = &historyData{NoSources: true, Groups: groups, Server: rc.name, Unavailable: unavailable}
 		s.render(w, r, "history", http.StatusOK, p)
@@ -352,8 +354,9 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request, sess auth
 	}
 	d := &historyData{
 		Groups: groups, Server: rc.name, Unavailable: unavailable, Source: sel.Source,
-		RestoreEnabled: s.restoreEnabledAt(rc), DefaultDest: defaultDest(time.Now()),
+		DefaultDest: defaultDest(time.Now()),
 	}
+	d.RestoreEnabled, d.RestoreWhy = s.restoreFor(sess, rc, sel.Source)
 	p.Data = d
 	if sel.Latest == nil {
 		d.NoPoints = true
@@ -425,7 +428,9 @@ type versionsData struct {
 	ParentRel      string
 	DefaultDest    string
 	RestoreEnabled bool
-	BackURL        string
+	// RestoreWhy is the text key of why the visitor cannot restore here, when RestoreEnabled is false.
+	RestoreWhy string
+	BackURL    string
 }
 
 func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request, sess auth.Session) {
@@ -461,12 +466,13 @@ func (s *Server) handleVersions(w http.ResponseWriter, r *http.Request, sess aut
 		}
 	}
 	p := s.newPage(r, sess, "versions.title", "history")
-	p.Scope, p.ScopeActs = rc.name, s.hostsClient(rc)
+	s.scopePage(p, sess, rc)
 	p.locate(src, rel)
 	s.viewerAt(ctx, sess, rc).versions(hist.Versions)
+	canRestore, why := s.restoreFor(sess, rc, src)
 	p.Data = &versionsData{
 		Source: src, Server: rc.name, Hist: hist, Crumbs: crumbsFor(rel), ParentRel: parent,
-		DefaultDest: defaultDest(time.Now()), RestoreEnabled: s.restoreEnabledAt(rc), BackURL: back,
+		DefaultDest: defaultDest(time.Now()), RestoreEnabled: canRestore, RestoreWhy: why, BackURL: back,
 	}
 	s.render(w, r, "versions", http.StatusOK, p)
 }

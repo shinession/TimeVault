@@ -374,6 +374,35 @@ func (r *Registry) PCHeartbeat(ctx context.Context, name string, rep PCReport) (
 	return tag.RowsAffected() > 0, nil
 }
 
+// TouchPC records that a client is there now, and nothing else: while it runs a long job it does not report anything new.
+func (r *Registry) TouchPC(ctx context.Context, name string) error {
+	if err := r.needClients(); err != nil {
+		return err
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE `+r.table()+` SET last_seen = now() WHERE name = $1 AND kind = 'client'`, name); err != nil {
+		return fmt.Errorf("cluster: report for the client %s: %w", name, err)
+	}
+	return nil
+}
+
+// SetPCUsage replaces the space a client uses, after its host counted it. It says nothing about whether the client is there.
+func (r *Registry) SetPCUsage(ctx context.Context, name string, used int64) error {
+	if err := r.needClients(); err != nil {
+		return err
+	}
+	if used < 0 {
+		return errors.New("cluster: the space a client uses cannot be negative")
+	}
+	tag, err := r.pool.Exec(ctx, `UPDATE `+r.table()+` SET used_bytes = $2 WHERE name = $1 AND kind = 'client'`, name, used)
+	if err != nil {
+		return fmt.Errorf("cluster: count the space of the client %s: %w", name, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrUnknownPC
+	}
+	return nil
+}
+
 // AllowAccount lets an account use a client, or changes the account when it is allowed already. quota is the space it may
 // use with all of its computers together; 0 means DefaultQuota for a new account and no change for one that is allowed.
 func (r *Registry) AllowAccount(ctx context.Context, owner, ownerName string, quota int64, by string) (Account, error) {

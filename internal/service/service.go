@@ -508,8 +508,7 @@ func (s *Service) runVerify(ctx context.Context, job jobs.Job, rep *jobs.Reporte
 	for _, problem := range res.Problems {
 		rep.Event("error", problem)
 	}
-	rep.Event("info", fmt.Sprintf("checked %d object(s): %d missing, %d corrupt, catalog manifest %s",
-		res.Objects, res.Missing, res.Corrupt, manifestText(res)))
+	rep.Event("info", res.Summary())
 	result := audit.ResultOK
 	if !res.OK() {
 		result = audit.ResultFailed
@@ -517,26 +516,7 @@ func (s *Service) runVerify(ctx context.Context, job jobs.Job, rep *jobs.Reporte
 	_ = s.recordTimed(ctx, actor, audit.ActionVerifyFinish, "point", fmt.Sprint(p.PointID), job.SourceID, result,
 		map[string]any{"job": job.ID, "deep": p.Deep, "objects": res.Objects, "missing": res.Missing, "corrupt": res.Corrupt, "manifest_ok": res.ManifestOK},
 		time.Since(started))
-	if !res.OK() {
-		return fmt.Errorf("integrity check failed: %d missing, %d corrupt object(s)%s", res.Missing, res.Corrupt,
-			choose(res.ManifestOK, "", ", catalog manifest mismatch"))
-	}
-	return nil
-}
-
-func choose(cond bool, yes, no string) string {
-	if cond {
-		return yes
-	}
-	return no
-}
-
-// manifestText says how the catalog manifest of a verified point came out.
-func manifestText(res backup.VerifyResult) string {
-	if res.ManifestSkipped {
-		return "was not compared: the recovery point is partial because old versions were deleted"
-	}
-	return choose(res.ManifestOK, "matches", "DOES NOT MATCH")
+	return res.Err()
 }
 
 // --- Restore -----------------------------------------------------------------

@@ -119,9 +119,9 @@ func TestTheOwnerWorksOnTheFoldersOfAComputerOnItsHost(t *testing.T) {
 		!strings.Contains(stringOf(out["error"]), "client_offline") {
 		t.Fatalf("the live listing of the computer through the API = %d %v", status, out)
 	}
-	// A verification would run on this server, with the numbers of the computer's folder: it is not offered.
-	if strings.Contains(body, `action="/backups/verify"`) || !strings.Contains(body, "/history?") {
-		t.Fatal("the Backups page of the computer offers a verification, or no way to browse its recovery points")
+	// A verification is asked for with the name of the computer: without it this server would verify a folder of its own.
+	if !strings.Contains(body, `action="/backups/verify"`) || strings.Count(body, field) < 3 || !strings.Contains(body, "/history?") {
+		t.Fatal("the Backups page of the computer offers no verification, or no way to browse its recovery points")
 	}
 	res, _ = owner.postForm("/backups/run", url.Values{"source_id": {itoa(c.source)}, "server": {c.name}})
 	loc := res.Header.Get("Location")

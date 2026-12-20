@@ -58,7 +58,7 @@ button:disabled { opacity:.55; cursor:default; }
 "use strict";
 const T = {
   en: {
-    connect_title: "Connect to the backup server", address: "Address of the server", address_hint: "As the IT department gave it, such as https://backup.example.com/tv",
+    connect_title: "Connect to the backup server", address: "Address of the server", address_hint: "As the IT department gave it, such as backup.example.com/tv",
     connect: "Connect", server: "Server", change: "change", signin_title: "Sign in", windows_signin: "Sign in with my Windows account",
     or_password: "or with the employee ID and password", login: "Employee ID", password: "Password", signin: "Sign in",
     takeover: "This computer replaces my old one: take over its backups", takeover_name: "Name of the old computer",
@@ -76,8 +76,8 @@ const T = {
     searchable: "Make my folders searchable on the server (an index of the disk)", searchable_note: "The server can then search these folders and show the sizes of their subfolders. It keeps an index of the disk, as the servers do.",
     autostart: "Start with Windows", history: "Browse and restore on the server", refresh: "Refresh", signout: "Sign out", quit: "Quit",
     hide: "Close window", version: "Version", files: "files", added: "new", modified: "changed", deleted: "deleted", skipped: "skipped",
-    items: "items", phase: "Step", took_over: "This computer took over the backups of another one. Its folders are off: check each path and switch it on.",
-    backup: "Backup", restore: "Restore", succeeded: "done", unchanged: "nothing new", failed: "failed", canceled: "stopped",
+    items: "items", phase: "Step", took_over: "This computer took over the backups of another one. Its folders are off: check each path and switch it on. To get the files of the old computer, restore them on the server's pages; the folders can stay off for that.",
+    backup: "Backup", restore: "Restore", verify: "Check", prune: "Cleanup", retry_at: "tried again at {0}", succeeded: "done", unchanged: "nothing new", failed: "failed", canceled: "stopped",
     m_connected: "Connected to {0}.", m_signed_in: "Signed in as {0}.", m_signed_out: "Signed out. The backups stay on the server.",
     m_sign_in_ended: "The server ended the sign-in of this computer. Sign in again.", m_saved: "Saved.", m_backup_started: "The backup starts.",
     m_job_stopped: "The job is being stopped.", m_unreachable: "The server cannot be reached.", m_old_host: "The server runs another version of TimeVault.",
@@ -91,12 +91,12 @@ const T = {
     m_source_off: "The folder is switched off.", m_quota: "Your account has used its space. Ask the IT department.", m_no_space: "The server has too little free space.",
     m_sso_off: "The server has no sign-in with Windows; use the password.", m_internal: "The server failed.", m_not_found: "Not found.",
     ph_snapshot_preparing: "making a snapshot", ph_scanning: "looking for changes", ph_manifest_validating: "checking", ph_committing: "saving",
-    ph_committed: "saved", ph_planning: "planning", ph_restoring: "restoring", ph_done: "done",
+    ph_committed: "saved", ph_planning: "planning", ph_restoring: "restoring", ph_done: "done", ph_verifying: "checking the content", ph_pruning: "deleting old versions", ph_sweeping: "freeing space",
     probed: "the index saw no change, so the folder was not scanned",
-    update_blocked: "The server runs version {0}, this program {1}. It updates itself only from a server that is reached with https: ask the IT department to install the new version."
+    update_blocked: "The server runs version {0}, this program {1}. The program of the server is not a signed release, so this one does not take it: ask the IT department to install the new version."
   },
   zh: {
-    connect_title: "连接备份服务器", address: "服务器地址", address_hint: "按 IT 部门提供的填写，例如 https://backup.example.com/tv",
+    connect_title: "连接备份服务器", address: "服务器地址", address_hint: "按 IT 部门提供的填写，例如 backup.example.com/tv",
     connect: "连接", server: "服务器", change: "更改", signin_title: "登录", windows_signin: "用我的 Windows 账号登录",
     or_password: "或者用工号和密码登录", login: "工号", password: "密码", signin: "登录",
     takeover: "这台电脑替换我的旧电脑：接管它的备份", takeover_name: "旧电脑的名称",
@@ -114,8 +114,8 @@ const T = {
     searchable: "让服务器可以搜索我的文件夹（磁盘索引）", searchable_note: "这样服务器就能搜索这些文件夹，并显示其子文件夹的大小。它会像服务器一样保存磁盘索引。",
     autostart: "随 Windows 启动", history: "在服务器上浏览和恢复", refresh: "刷新", signout: "退出登录", quit: "退出程序",
     hide: "关闭窗口", version: "版本", files: "个文件", added: "新增", modified: "修改", deleted: "删除", skipped: "跳过",
-    items: "项", phase: "步骤", took_over: "这台电脑接管了另一台电脑的备份。它的文件夹已关闭：请检查每个路径后再打开。",
-    backup: "备份", restore: "恢复", succeeded: "完成", unchanged: "没有变化", failed: "失败", canceled: "已停止",
+    items: "项", phase: "步骤", took_over: "这台电脑接管了另一台电脑的备份。它的文件夹已关闭：请检查每个路径后再打开。要取回旧电脑的文件，请在服务器页面上恢复；恢复时文件夹可以保持关闭。",
+    backup: "备份", restore: "恢复", verify: "校验", prune: "清理", retry_at: "将在 {0} 重试", succeeded: "完成", unchanged: "没有变化", failed: "失败", canceled: "已停止",
     m_connected: "已连接到 {0}。", m_signed_in: "已以 {0} 的身份登录。", m_signed_out: "已退出登录。备份仍保留在服务器上。",
     m_sign_in_ended: "服务器结束了这台电脑的登录。请重新登录。", m_saved: "已保存。", m_backup_started: "备份即将开始。",
     m_job_stopped: "正在停止任务。", m_unreachable: "无法连接服务器。", m_old_host: "服务器运行的是另一个版本的 TimeVault。",
@@ -129,12 +129,19 @@ const T = {
     m_source_off: "该文件夹已关闭。", m_quota: "你的账号空间已用完。请联系 IT 部门。", m_no_space: "服务器的可用空间不足。",
     m_sso_off: "服务器没有配置 Windows 登录，请用密码登录。", m_internal: "服务器出错。", m_not_found: "未找到。",
     ph_snapshot_preparing: "正在创建快照", ph_scanning: "正在查找变化", ph_manifest_validating: "正在检查", ph_committing: "正在保存",
-    ph_committed: "已保存", ph_planning: "正在规划", ph_restoring: "正在恢复", ph_done: "完成",
+    ph_committed: "已保存", ph_planning: "正在规划", ph_restoring: "正在恢复", ph_done: "完成", ph_verifying: "正在校验内容", ph_pruning: "正在删除旧版本", ph_sweeping: "正在释放空间",
     probed: "索引没有发现变化，所以没有扫描该文件夹",
-    update_blocked: "服务器运行的是 {0} 版，本程序是 {1} 版。本程序只会从通过 https 访问的服务器自动更新：请联系 IT 部门安装新版本。"
+    update_blocked: "服务器运行的是 {0} 版，本程序是 {1} 版。服务器上的程序不是带签名的发布版本，所以本程序不会采用：请联系 IT 部门安装新版本。"
   }
 };
 let view = null, lang = "en", editing = null, adding = false, confirmPrune = false, lastKey = "";
+// typed is what the person changed in the fields of the page and has not saved yet, by the id of the field: the page is drawn
+// again whenever the state of the program changes, and puts it back then. A password is never kept.
+let typed = {};
+const forget = (...ids) => { for (const k of Object.keys(typed)) if (ids.some(id => k === id || (id.endsWith("_") && k.startsWith(id)))) delete typed[k]; };
+// FIELDS are the fields that an action saves: they are forgotten when it worked.
+const FIELDS = { tvAddFolder: ["f_"], tvUpdateFolder: ["f_"], tvConnect: ["address"], tvSignIn: ["login", "takeover", "takename"],
+  tvSignInWindows: ["login", "takeover", "takename"], tvSetRestoreRoot: ["restore_root"], tvSetStorage: ["storage", "storage_path"] };
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
 const t = (k, ...a) => { let s = (T[lang] && T[lang][k]) || T.en[k] || k; a.forEach((v, i) => s = s.replace("{" + i + "}", v)); return s; };
@@ -146,12 +153,19 @@ function message(m) {
   const known = (T.en["m_" + m.key] !== undefined);
   return `<div class="msg ${m.ok ? "ok" : "bad"}">${known ? text : esc(m.key)}${!m.ok && m.detail && known ? `<div class="small muted">${esc(m.detail)}</div>` : ""}</div>`;
 }
+// waiting is the action whose outcome the page waits for; it is set when the program took the action, so that the message of
+// an earlier one is not taken for its outcome.
+let waiting = "";
+// refused is what the program said to an action that it did not even begin; it stays until the next action.
+let refused = null;
 async function call(name, ...args) {
-  try { await window[name](...args); }
+  refused = null;
+  try { await window[name](...args); waiting = name; }
   catch (e) {
     const s = String(e && e.message || e); const i = s.indexOf(": ");
-    view.message = { ok: false, key: i > 0 ? s.slice(0, i) : "failed", detail: i > 0 ? s.slice(i + 2) : s };
+    refused = { ok: false, key: i > 0 ? s.slice(0, i) : "failed", detail: i > 0 ? s.slice(i + 2) : s };
     render(true);
+    return;
   }
   poll();
 }
@@ -167,18 +181,18 @@ function folderForm(f) {
     <label>${t("excludes")}</label><textarea id="f_excludes">${esc((f.excludes || []).join("\n"))}</textarea>
     ${isNew ? "" : `<label class="check"><input type="checkbox" id="f_enabled" ${f.enabled ? "checked" : ""}> ${t("on")}</label>`}
     ${confirmPrune ? `<label class="check"><input type="checkbox" id="f_confirm"> ${t("confirm_prune")}</label>` : ""}
-    <div class="actions"><button class="primary" onclick="saveFolder(${f.id || 0})">${t("save")}</button><button onclick="editing=null;adding=false;confirmPrune=false;render(true)">${t("cancel")}</button></div></div>`;
+    <div class="actions"><button class="primary" onclick="saveFolder(${f.id || 0})">${t("save")}</button><button onclick="closeForm()">${t("cancel")}</button></div></div>`;
 }
+function openForm(id) { editing = id; adding = id === null; confirmPrune = false; forget("f_"); render(true); }
+function closeForm() { editing = null; adding = false; confirmPrune = false; forget("f_"); render(true); }
 function saveFolder(id) {
   const f = { id: id, name: $("f_name").value, path: $("f_path").value, schedule_minutes: +$("f_sched").value, max_versions: +$("f_versions").value || 0,
     keep_deleted_days: +$("f_days").value || 0, excludes: $("f_excludes").value.split("\n"), enabled: id ? $("f_enabled").checked : true,
     confirm_prune: !!($("f_confirm") && $("f_confirm").checked) };
-  pending = id ? "update" : "add";
   call(id ? "tvUpdateFolder" : "tvAddFolder", f);
 }
-let pending = "";
-async function pick(id) { const p = await window.tvPickFolder(t("folder_path")); if (p) $(id).value = p; }
-function toggleFolder(id) { const f = (view.status.sources || []).find(x => x.id === id); if (!f) return; pending = "update"; call("tvUpdateFolder", { id: f.id, name: f.name, path: f.root_path, schedule_minutes: f.schedule_minutes || 0, max_versions: f.max_versions || 0, keep_deleted_days: f.keep_deleted_days || 0, excludes: f.excludes || [], enabled: !f.enabled }); }
+async function pick(id) { const p = await window.tvPickFolder(t("folder_path")); if (p) { typed[id] = p; if ($(id)) $(id).value = p; } }
+function toggleFolder(id) { const f = (view.status.sources || []).find(x => x.id === id); if (!f) return; call("tvUpdateFolder", { id: f.id, name: f.name, path: f.root_path, schedule_minutes: f.schedule_minutes || 0, max_versions: f.max_versions || 0, keep_deleted_days: f.keep_deleted_days || 0, excludes: f.excludes || [], enabled: !f.enabled }); }
 function progressText(job) {
   const p = job.progress || {};
   if (job.kind === "restore") return `${p.items || 0} / ${p.items_total || 0} ${t("items")} · ${bytes(p.bytes || 0)} / ${bytes(p.bytes_total || 0)}`;
@@ -186,22 +200,22 @@ function progressText(job) {
 }
 function lastText(l) {
   if (!l) return t("never");
-  return `${t(l.kind)} ${t(l.state)} · ${when(l.ended)}${l.probed ? ` <span class="small muted">(${t("probed")})</span>` : ""}${l.error ? ` <span class="small" style="color:var(--bad)">${esc(l.error)}</span>` : ""}`;
+  return `${t(l.kind)} ${t(l.state)} · ${when(l.ended)}${l.probed ? ` <span class="small muted">(${t("probed")})</span>` : ""}${l.retry ? ` <span class="small muted">(${t("retry_at", when(l.retry))})</span>` : ""}${l.error ? ` <span class="small" style="color:var(--bad)">${esc(l.error)}</span>` : ""}`;
 }
 function renderConnect(v) {
-  return `<div class="card"><h2>${t("connect_title")}</h2><label>${t("address")}</label><input type="text" id="address" value="${esc(v.host || "")}" placeholder="https://">
+  return `<div class="card"><h2>${t("connect_title")}</h2><label>${t("address")}</label><input type="text" id="address" value="${esc(v.host || "")}">
     <div class="small muted">${t("address_hint")}</div><div class="actions"><button class="primary" ${v.busy ? "disabled" : ""} onclick="call('tvConnect', $('address').value)">${t("connect")}</button></div></div>`;
 }
 function renderSignIn(v) {
-  const take = $("takeover") && $("takeover").checked;
+  const take = !!typed.takeover;
   return `<div class="card"><div class="small muted">${t("server")}: <b>${esc(v.host_name || "")}</b> ${esc(v.host)} · <button class="link" onclick="call('tvForgetHost')">${t("change")}</button></div></div>
     <div class="card"><h2>${t("signin_title")}</h2>
     ${v.sso ? `<p>${t("waiting_browser")}</p>` : `<div class="actions"><button class="primary" ${v.busy ? "disabled" : ""} onclick="call('tvSignInWindows', takeName())">${t("windows_signin")}</button></div>`}
     <p class="small muted">${t("or_password")}</p>
-    <label>${t("login")}</label><input type="text" id="login" value="${esc($("login") ? $("login").value : "")}">
+    <label>${t("login")}</label><input type="text" id="login">
     <label>${t("password")}</label><input type="password" id="password">
-    <label class="check"><input type="checkbox" id="takeover" ${take ? "checked" : ""} onchange="render(true)"> ${t("takeover")}</label>
-    <div id="takebox" class="${take ? "" : "hidden"}"><label>${t("takeover_name")}</label><input type="text" id="takename" value="${esc($("takename") ? $("takename").value : "")}"><div class="small muted">${t("takeover_note")}</div></div>
+    <label class="check"><input type="checkbox" id="takeover" ${take ? "checked" : ""} > ${t("takeover")}</label>
+    <div id="takebox" class="${take ? "" : "hidden"}"><label>${t("takeover_name")}</label><input type="text" id="takename"><div class="small muted">${t("takeover_note")}</div></div>
     <div class="actions"><button ${v.busy ? "disabled" : ""} onclick="call('tvSignIn', $('login').value, $('password').value, takeName())">${t("signin")}</button></div></div>`;
 }
 function takeName() { return $("takeover") && $("takeover").checked ? $("takename").value : ""; }
@@ -225,22 +239,22 @@ function renderReady(v) {
     const f = (s.sources || []).find(x => x.id === editing);
     if (f) return html + folderForm(f);
   }
-  if (adding) return html + folderForm({});
+  if (adding) { const n = v.new_folder || {}; return html + folderForm({ schedule_minutes: n.schedule_minutes, keep_deleted_days: n.keep_deleted_days, max_versions: n.max_versions, excludes: n.excludes }); }
   html += `<div class="card"><h2>${t("folders")}</h2>`;
   if (!s.sources.length) html += `<p class="muted">${t("no_folders")}</p>`;
   for (const f of s.sources) {
     html += `<div class="folder"><div class="row"><div><span class="name">${esc(f.name)}</span> <span class="small muted">${f.enabled ? t("on") : t("off")} · ${t("sched_" + ([0,60,240,1440].includes(f.schedule_minutes || 0) ? (f.schedule_minutes || 0) : 0))}</span></div></div>
       <div class="path muted">${esc(f.root_path)}</div><div class="small">${t("last")}: ${lastText((s.last || {})[f.id])}</div>
       <div class="actions"><button ${!f.enabled || s.job || v.busy ? "disabled" : ""} onclick="call('tvBackUpNow', ${f.id})">${t("back_up_now")}</button>
-      <button onclick="editing=${f.id};adding=false;confirmPrune=false;render(true)">${t("edit")}</button>
+      <button onclick="openForm(${f.id})">${t("edit")}</button>
       <button onclick="toggleFolder(${f.id})">${f.enabled ? t("switch_off") : t("switch_on")}</button></div></div>`;
   }
-  html += `<div class="actions"><button class="primary" onclick="adding=true;editing=null;confirmPrune=false;render(true)">${t("add_folder")}</button></div></div>`;
+  html += `<div class="actions"><button class="primary" onclick="openForm(null)">${t("add_folder")}</button></div></div>`;
   html += `<div class="card"><h2>${t("settings")}</h2>
     <label>${t("restore_root")}</label><div class="row"><input type="text" id="restore_root" value="${esc(v.restore_root)}"><button class="fit" onclick="pick('restore_root')">${t("browse")}</button><button class="fit" onclick="call('tvSetRestoreRoot', $('restore_root').value)">${t("save")}</button></div>
-    <label>${t("storage")}</label><select id="storage" onchange="$('storage_path_box').className = this.value === 'folder' ? '' : 'hidden'">
+    <label>${t("storage")}</label><select id="storage">
       <option value="server" ${s.storage !== "folder" ? "selected" : ""}>${t("storage_server")}</option><option value="folder" ${s.storage === "folder" ? "selected" : ""}>${t("storage_folder")}</option></select>
-    <div id="storage_path_box" class="${s.storage === "folder" ? "" : "hidden"}"><label>${t("storage_path")}</label><input type="text" id="storage_path" value="${esc(s.storage_path || "")}"></div>
+    <div id="storage_path_box" class="${(typed.storage || s.storage) === "folder" ? "" : "hidden"}"><label>${t("storage_path")}</label><input type="text" id="storage_path" value="${esc(s.storage_path || "")}"></div>
     <div class="row" style="margin-top:6px"><div class="small muted">${t("storage_fixed_note")}</div><button class="fit" onclick="call('tvSetStorage', $('storage').value, $('storage_path').value)">${t("save")}</button></div>
     ${v.search_available ? `<label class="check"><input type="checkbox" ${v.searchable ? "checked" : ""} onchange="call('tvSetSearchable', this.checked)"> <span>${t("searchable")}<br><span class="small muted">${t("searchable_note")}</span></span></label>` : ""}
     ${v.autostart_available ? `<label class="check"><input type="checkbox" ${v.autostart ? "checked" : ""} onchange="call('tvSetAutostart', this.checked)"> ${t("autostart")}</label>` : ""}
@@ -249,13 +263,28 @@ function renderReady(v) {
       <button onclick="call('tvSignOut')">${t("signout")}</button><button onclick="call('tvHide')">${t("hide")}</button><button class="danger" onclick="call('tvQuit')">${t("quit")}</button></div>`;
   return html;
 }
+// What the person changes is kept (typed) and put back after the page was drawn again.
+$("main").addEventListener("input", e => {
+  const el = e.target;
+  if (!el.id || el.type === "password") return;
+  typed[el.id] = el.type === "checkbox" ? el.checked : el.value;
+  if (el.id === "takeover") render(true);
+  if (el.id === "storage") $("storage_path_box").className = el.value === "folder" ? "" : "hidden";
+});
+function putBack() {
+  for (const [id, value] of Object.entries(typed)) {
+    const el = $(id);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = value; else el.value = value;
+  }
+}
 // keyOf is the view without what changes all the time (the progress of a job, the time of the last sync): the page is drawn
 // again only when the key changes, so that a click is not lost under a page that is drawn anew.
 function keyOf(v) {
   const c = JSON.parse(JSON.stringify(v));
   delete c.seq;
   if (c.status) { delete c.status.last_sync; if (c.status.job) { delete c.status.job.phase; delete c.status.job.progress; } }
-  return JSON.stringify(c) + "|" + editing + "|" + adding + "|" + confirmPrune;
+  return JSON.stringify(c) + "|" + editing + "|" + adding + "|" + confirmPrune + "|" + JSON.stringify(refused);
 }
 // updateJob writes the progress of the job that runs into its card.
 function updateJob() {
@@ -272,18 +301,20 @@ function render(force) {
   $("lang").value = view.language || "";
   const key = keyOf(view);
   const active = document.activeElement;
-  const typing = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT");
-  // A form that the person fills in is not drawn again under the cursor.
-  if (!force && (key === lastKey || ((typing || editing !== null || adding) && view.busy === "" && !view.message))) { updateJob(); return; }
+  if (!force && key === lastKey) { updateJob(); return; }
   lastKey = key;
-  let html = message(view.message);
+  let html = message(refused || view.message);
   if (view.phase === "connect") html += renderConnect(view);
   else if (view.phase === "signin") html += renderSignIn(view);
   else html += renderReady(view);
   html += `<div class="small muted">${t("version")} ${esc(view.version)}</div>`;
-  const keep = active && active.id ? { id: active.id, value: active.value, start: active.selectionStart } : null;
+  let keep = null;
+  if (active && active.id) { keep = { id: active.id }; try { keep.start = active.selectionStart; } catch (e) {} }
+  const password = $("password") && !view.busy ? $("password").value : "";
   $("main").innerHTML = html;
-  if (keep && $(keep.id)) { const el = $(keep.id); if (el.type !== "password" && el.type !== "checkbox") el.value = keep.value; el.focus(); try { el.setSelectionRange(keep.start, keep.start); } catch (e) {} }
+  putBack();
+  if (password && $("password")) $("password").value = password;
+  if (keep && $(keep.id)) { const el = $(keep.id); el.focus(); try { el.setSelectionRange(keep.start, keep.start); } catch (e) {} }
   updateJob();
 }
 async function poll() {
@@ -291,10 +322,13 @@ async function poll() {
     const v = await window.tvView();
     const was = view;
     view = v;
-    if (pending && !v.busy && v.message) {
-      if (v.message.ok) { editing = null; adding = false; confirmPrune = false; }
-      else if (v.message.key === "limit_lowered") confirmPrune = true;
-      pending = "";
+    if (waiting && !v.busy) {
+      const done = waiting, folder = done === "tvAddFolder" || done === "tvUpdateFolder";
+      waiting = "";
+      if (v.message && v.message.ok) {
+        forget(...(FIELDS[done] || []));
+        if (folder) { editing = null; adding = false; confirmPrune = false; }
+      } else if (folder && v.message && v.message.key === "limit_lowered") confirmPrune = true;
       render(true);
       return;
     }

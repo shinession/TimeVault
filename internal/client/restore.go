@@ -22,7 +22,7 @@ func NewRestorer(conn *Conn, job, source int64, repo restore.Repository, root st
 	return restore.New(restore.Config{
 		Catalog: NewCatalog(conn, job, source), Repository: repo, Root: root, TokenKey: key, Logger: log,
 		StoreItems: func(ctx context.Context, jobID int64, rows []restore.StoredItem) error {
-			return conn.Call(ctx, clientapi.OpJobItems, clientapi.JobItemsRequest{ID: jobID, Items: rows}, nil)
+			return conn.Call(ctx, clientapi.OpJobItems, clientapi.JobItemsRequest{ID: jobID, Items: rows, Call: newCall()}, nil)
 		},
 	})
 }
