@@ -40,6 +40,10 @@ const (
 	OpJobReport    = "jobs/report"
 	OpJobFinish    = "jobs/finish"
 	OpJobItems     = "jobs/items"
+	// OpProgram says which program the host offers to its computers (ProgramAnswer), OpProgramDownload sends it, with
+	// Range. A computer whose version is not the one of its host replaces itself with it (docs/client-plan.md, 3.7).
+	OpProgram         = "program"
+	OpProgramDownload = "program/download"
 
 	// The catalog of the client, for the backup engine on the computer while it runs a job (CatalogRequest). Every call
 	// names the job; the host answers only for the folder of that job, under the source lock it holds for it.
@@ -318,6 +322,19 @@ type SyncAnswer struct {
 	// Jobs are the jobs that wait for the computer to run them, oldest first: the ones it started itself and the ones
 	// asked for on the pages. It claims one at a time (jobs/claim).
 	Jobs []Job `json:"jobs"`
+	// Storage and StoragePath are where the content of the computer is (as setup answers).
+	Storage     string `json:"storage"`
+	StoragePath string `json:"storage_path,omitempty"`
+	// Version is the version of the program of the host; Program says that the host offers it (OpProgram).
+	Version string `json:"version"`
+	Program bool   `json:"program,omitempty"`
+}
+
+// ProgramAnswer is the program that the host offers to its computers: its version, the SHA-256 of the file and its size.
+type ProgramAnswer struct {
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
+	Size    int64  `json:"size"`
 }
 
 // The kinds of job that a computer runs (Job.Kind).

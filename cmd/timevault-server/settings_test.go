@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -101,5 +103,32 @@ func TestSettingsCommandIsAWayBackFromABadSetting(t *testing.T) {
 	stored, _ := store.Load(ctx)
 	if _, ok := stored["session_ttl"]; ok || stored["job_workers"] != "3" {
 		t.Errorf("stored = %v", stored)
+	}
+}
+
+// The program is the client only when it was started without a command and finds no setting of a server at all.
+func TestTheProgramIsTheClientOnlyWithoutTheSettingsOfAServer(t *testing.T) {
+	empty, withEnv := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(withEnv, ".env"), []byte("TIMEVAULT_DATABASE_URL=x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(empty, "timevault-server.exe")
+	cases := []struct {
+		name    string
+		args    []string
+		environ []string
+		exe, wd string
+		want    bool
+	}{
+		{"nothing", []string{"tv"}, []string{"PATH=x"}, exe, empty, true},
+		{"a command", []string{"tv", "serve"}, nil, exe, empty, false},
+		{"a variable", []string{"tv"}, []string{"timevault_database_url=x"}, exe, empty, false},
+		{"a .env in the working folder", []string{"tv"}, nil, exe, withEnv, false},
+		{"a .env next to the program", []string{"tv"}, nil, filepath.Join(withEnv, "tv.exe"), empty, false},
+	}
+	for _, c := range cases {
+		if got := startsAsClient(c.args, c.environ, c.exe, c.wd); got != c.want {
+			t.Errorf("%s: startsAsClient = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

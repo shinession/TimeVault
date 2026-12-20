@@ -1,0 +1,462 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"timevault/internal/backup"
+	"timevault/internal/catalog"
+	"timevault/internal/clientapi"
+	"timevault/internal/repository"
+	"timevault/internal/restore"
+	"timevault/internal/update"
+)
+
+// The runner is the program on the computer at work (docs/client-plan.md, 3.5 and 3.7): it tells the host that the
+// computer is there (sync), runs the jobs that wait for it one at a time (the ones asked for on the pages and its own),
+// starts the backups of its folders when their schedule says so, and replaces the program with the version of its host.
+
+// ErrSignedOut: the host does not know the sign-in of the computer any more (it signed out, an administrator took the
+// account away, or another computer took it over). The person has to sign in again.
+var ErrSignedOut = errors.New("client: the sign-in of this computer has ended; sign in again")
+
+// ErrUpdated: RunnerConfig.Update put the program of the host in place; the runner ends so that the program starts again.
+var ErrUpdated = errors.New("client: the program was replaced with the one of the host; start it again")
+
+// Schedule keeps when each folder was backed up last by this computer, so that a restart neither forgets the schedule nor
+// starts every backup at once.
+type Schedule interface {
+	LastBackup(source int64) (time.Time, bool)
+	SetLastBackup(source int64, at time.Time)
+}
+
+// RunnerConfig is what a Runner needs.
+type RunnerConfig struct {
+	Conn     *Conn
+	Version  string
+	Computer string
+	// RestoreRoot is the folder below which restores are written; it is told to the host with every sync.
+	RestoreRoot func() string
+	// Snapshot makes a snapshot of the volume of a folder for a backup (VSS); nil reads the files as they are.
+	Snapshot func(ctx context.Context, root string) (backup.Snapshot, error)
+	Schedule Schedule
+	// Update replaces the program with the one the host offers (ProgramSource); it is called between jobs when the
+	// version of the host is not this one, and returns ErrUpdated when it put it in place. Nil: no update.
+	Update func(ctx context.Context, src update.Source, version string) error
+	// OpenFolder opens the repository in the computer's own shared folder; nil opens it as a chunked repository.
+	OpenFolder func(path string) (*repository.Store, error)
+	// OnChange is called when the status changed, for the window; it must return at once.
+	OnChange func()
+	Log      *slog.Logger
+	// Now is the clock of the schedule; nil means time.Now.
+	Now func() time.Time
+	// Retry is how long the runner waits after the host could not be reached; 0 means a minute.
+	Retry time.Duration
+}
+
+// JobStatus is the job that runs now.
+type JobStatus struct {
+	ID       int64     `json:"id"`
+	Kind     string    `json:"kind"`
+	SourceID int64     `json:"source_id"`
+	Started  time.Time `json:"started"`
+	Phase    string    `json:"phase"`
+	Progress any       `json:"progress,omitempty"`
+}
+
+// JobResult is how the last job of a folder ended.
+type JobResult struct {
+	ID     int64     `json:"id"`
+	Kind   string    `json:"kind"`
+	State  string    `json:"state"`
+	Error  string    `json:"error,omitempty"`
+	Ended  time.Time `json:"ended"`
+	Point  int64     `json:"point,omitempty"`
+	Counts any       `json:"counts,omitempty"`
+}
+
+// Status is what the runner knows, for the window.
+type Status struct {
+	// Online: the last sync reached the host. Error is why the last sync or job failed, for a person.
+	Online    bool      `json:"online"`
+	LastSync  time.Time `json:"last_sync"`
+	Error     string    `json:"error,omitempty"`
+	SignedOut bool      `json:"signed_out"`
+
+	QuotaBytes  int64              `json:"quota_bytes"`
+	UsedBytes   int64              `json:"used_bytes"`
+	Storage     string             `json:"storage"`
+	StoragePath string             `json:"storage_path,omitempty"`
+	HostVersion string             `json:"host_version"`
+	Sources     []clientapi.Source `json:"sources"`
+	Job         *JobStatus         `json:"job,omitempty"`
+	// Last is the last job of each folder that this program ran.
+	Last map[int64]JobResult `json:"last"`
+}
+
+// Runner runs the work of the computer. Run it once; Status, Wake and Cancel may be called at any time.
+type Runner struct {
+	cfg RunnerConfig
+	log *slog.Logger
+	now func() time.Time
+
+	wake chan struct{}
+
+	mu     sync.Mutex
+	status Status
+	rep    *JobReporter // of the job that runs
+	cancel context.CancelFunc
+	// stopAsked: the person stopped the job that runs on this computer.
+	stopAsked bool
+}
+
+// NewRunner makes the runner of a computer.
+func NewRunner(cfg RunnerConfig) *Runner {
+	r := &Runner{cfg: cfg, log: cfg.Log, now: cfg.Now, wake: make(chan struct{}, 1)}
+	if r.log == nil {
+		r.log = slog.New(slog.DiscardHandler)
+	}
+	if r.now == nil {
+		r.now = time.Now
+	}
+	if r.cfg.Retry <= 0 {
+		r.cfg.Retry = time.Minute
+	}
+	r.status.Last = map[int64]JobResult{}
+	return r
+}
+
+// Status is a copy of what the runner knows.
+func (r *Runner) Status() Status {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s := r.status
+	s.Sources = append([]clientapi.Source(nil), r.status.Sources...)
+	s.Last = make(map[int64]JobResult, len(r.status.Last))
+	for k, v := range r.status.Last {
+		s.Last[k] = v
+	}
+	if r.status.Job != nil {
+		j := *r.status.Job
+		if r.rep != nil {
+			j.Phase, j.Progress = r.rep.Shown()
+		}
+		s.Job = &j
+	}
+	return s
+}
+
+// Wake makes the runner sync now instead of at the next time the host asked for.
+func (r *Runner) Wake() {
+	select {
+	case r.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Cancel stops the job that runs, as the person asked on the computer; it ends as canceled. It says whether a job ran.
+func (r *Runner) Cancel() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cancel == nil {
+		return false
+	}
+	r.stopAsked = true
+	r.cancel()
+	return true
+}
+
+func (r *Runner) changed(f func(s *Status)) {
+	r.mu.Lock()
+	f(&r.status)
+	r.mu.Unlock()
+	if r.cfg.OnChange != nil {
+		r.cfg.OnChange()
+	}
+}
+
+// Run works until ctx ends (nil) or the sign-in of the computer ended (ErrSignedOut).
+func (r *Runner) Run(ctx context.Context) error {
+	for {
+		wait, err := r.cycle(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		if errors.Is(err, ErrSignedOut) {
+			r.changed(func(s *Status) { s.SignedOut, s.Online, s.Error = true, false, "" })
+			return err
+		}
+		if errors.Is(err, ErrUpdated) {
+			return err
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-r.wake:
+			t.Stop()
+		case <-t.C:
+		}
+	}
+}
+
+// signedOut makes an answer unauthenticated ErrSignedOut.
+func signedOut(err error) error {
+	var api *APIError
+	if errors.As(err, &api) && api.Key == clientapi.ErrUnauthenticated {
+		return fmt.Errorf("%w (%s)", ErrSignedOut, api.Message)
+	}
+	return err
+}
+
+// cycle is one round: sync, the program of the host, the folders, the waiting jobs, the schedule. It returns how long to
+// wait for the next one.
+func (r *Runner) cycle(ctx context.Context) (time.Duration, error) {
+	root := ""
+	if r.cfg.RestoreRoot != nil {
+		root = r.cfg.RestoreRoot()
+	}
+	var sync clientapi.SyncAnswer
+	if err := r.cfg.Conn.Call(ctx, clientapi.OpSync, clientapi.SyncRequest{Version: r.cfg.Version, Computer: r.cfg.Computer, RestoreRoot: root}, &sync); err != nil {
+		if err = signedOut(err); errors.Is(err, ErrSignedOut) {
+			return 0, err
+		}
+		r.log.Warn("the host could not be reached", "err", err)
+		r.changed(func(s *Status) { s.Online, s.Error = false, err.Error() })
+		return r.cfg.Retry, err
+	}
+	var sources clientapi.SourcesAnswer
+	if err := r.cfg.Conn.Call(ctx, clientapi.OpSources, struct{}{}, &sources); err != nil {
+		if err = signedOut(err); errors.Is(err, ErrSignedOut) {
+			return 0, err
+		}
+		r.changed(func(s *Status) { s.Online, s.Error = false, err.Error() })
+		return r.cfg.Retry, err
+	}
+	r.changed(func(s *Status) {
+		s.Online, s.LastSync, s.Error, s.SignedOut = true, r.now(), "", false
+		s.QuotaBytes, s.UsedBytes, s.Storage, s.StoragePath, s.HostVersion = sync.QuotaBytes, sync.UsedBytes, sync.Storage, sync.StoragePath, sync.Version
+		s.Sources = sources.Sources
+	})
+	every := time.Duration(sync.Every) * time.Second
+	if every <= 0 {
+		every = time.Minute
+	}
+
+	if r.cfg.Update != nil && sync.Program && sync.Version != "" && !update.SameVersion(sync.Version, r.cfg.Version) {
+		// A program that does not update stays usable; the next sync tries again.
+		switch err := r.cfg.Update(ctx, ProgramSource{Conn: r.cfg.Conn}, sync.Version); {
+		case errors.Is(err, ErrUpdated):
+			r.log.Info("the program of the host is in place", "version", sync.Version)
+			return 0, err
+		case err != nil && ctx.Err() == nil:
+			r.log.Warn("the program of the host could not be put in place", "version", sync.Version, "err", err)
+		}
+	}
+
+	for _, j := range sync.Jobs {
+		if ctx.Err() != nil {
+			return 0, nil
+		}
+		if err := r.run(ctx, j.ID, sync); errors.Is(err, ErrSignedOut) {
+			return 0, err
+		}
+	}
+	for _, src := range sources.Sources {
+		if ctx.Err() != nil {
+			return 0, nil
+		}
+		if !r.due(src) {
+			continue
+		}
+		var started clientapi.JobStartAnswer
+		err := r.cfg.Conn.Call(ctx, clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: src.ID, Scheduled: true}, &started)
+		var api *APIError
+		switch {
+		case errors.As(err, &api) && (api.Key == clientapi.ErrBusy || api.Key == clientapi.ErrSourceOff):
+			continue // the next round
+		case err != nil:
+			if err = signedOut(err); errors.Is(err, ErrSignedOut) {
+				return 0, err
+			}
+			r.log.Warn("a scheduled backup could not be started", "source", src.ID, "err", err)
+			continue
+		}
+		if err := r.run(ctx, started.Job.ID, sync); errors.Is(err, ErrSignedOut) {
+			return 0, err
+		}
+	}
+	return every, nil
+}
+
+// due says whether the schedule of a folder asks for a backup now.
+func (r *Runner) due(src clientapi.Source) bool {
+	if !src.Enabled || src.ScheduleMinutes == nil || *src.ScheduleMinutes <= 0 {
+		return false
+	}
+	if r.cfg.Schedule == nil {
+		return false
+	}
+	last, ok := r.cfg.Schedule.LastBackup(src.ID)
+	return !ok || r.now().Sub(last) >= time.Duration(*src.ScheduleMinutes)*time.Minute
+}
+
+// StartBackup asks the host for a backup of a folder now ("Back up now" in the window) and wakes the runner, which runs it
+// with its next round.
+func (r *Runner) StartBackup(ctx context.Context, source int64) error {
+	err := r.cfg.Conn.Call(ctx, clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: source}, nil)
+	if err != nil {
+		return signedOut(err)
+	}
+	r.Wake()
+	return nil
+}
+
+// repositories opens where the content of the computer is: the host, or its own shared folder.
+func (r *Runner) repositories(sync clientapi.SyncAnswer, job int64) (backup.Repository, restore.Repository, []string, error) {
+	if sync.Storage != clientapi.StorageFolder {
+		repo := NewRepository(r.cfg.Conn, job)
+		return repo, repo, nil, nil
+	}
+	open := r.cfg.OpenFolder
+	if open == nil {
+		open = func(path string) (*repository.Store, error) {
+			return repository.OpenWith(path, repository.Options{Chunked: true})
+		}
+	}
+	store, err := open(sync.StoragePath)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("the shared folder %s cannot be used: %w", sync.StoragePath, err)
+	}
+	return store, store, []string{store.Root()}, nil
+}
+
+// run claims a job and runs it to its end. A job that another round took already, or that is not there any more, is left.
+func (r *Runner) run(ctx context.Context, id int64, sync clientapi.SyncAnswer) error {
+	var claim clientapi.JobClaimAnswer
+	if err := r.cfg.Conn.Call(ctx, clientapi.OpJobClaim, clientapi.JobRequest{ID: id}, &claim); err != nil {
+		var api *APIError
+		if errors.As(err, &api) && (api.Key == clientapi.ErrNotQueued || api.Key == clientapi.ErrBusy || api.Key == clientapi.ErrNotFound) {
+			return nil
+		}
+		return signedOut(err)
+	}
+	job := claim.Job
+	every := DefaultReportEvery
+	if within := time.Duration(claim.ReportWithin) * time.Second; within > 0 && within/4 < every {
+		every = within / 4
+	}
+	rep := NewJobReporter(r.cfg.Conn, job.ID, every)
+	jobCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.mu.Lock()
+	r.rep, r.cancel, r.stopAsked = rep, cancel, false
+	r.mu.Unlock()
+	r.changed(func(s *Status) {
+		s.Job = &JobStatus{ID: job.ID, Kind: job.Kind, SourceID: claim.Source.ID, Started: r.now()}
+	})
+	r.log.Info("a job started", "job", job.ID, "kind", job.Kind, "source", claim.Source.ID)
+
+	// The reports go on while the engine is quiet (a large file), and bring the cancel of the pages.
+	watching := make(chan struct{})
+	go func() {
+		t := time.NewTicker(every)
+		defer t.Stop()
+		for {
+			select {
+			case <-watching:
+				return
+			case <-t.C:
+				err := rep.Flush(jobCtx)
+				var api *APIError
+				if rep.Canceled() || (errors.As(err, &api) && api.Key == clientapi.ErrJobNotRunning) {
+					cancel()
+				}
+			}
+		}
+	}()
+
+	finish := clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobSucceeded}
+	result := JobResult{ID: job.ID, Kind: job.Kind}
+	backupRepo, restoreRepo, protected, err := r.repositories(sync, job.ID)
+	if err == nil {
+		switch job.Kind {
+		case clientapi.KindBackup:
+			eng := backup.New(backup.Config{Catalog: NewCatalog(r.cfg.Conn, job.ID, claim.Source.ID), Repository: backupRepo,
+				Protected: protected, Snapshot: r.cfg.Snapshot, Logger: r.log})
+			var p catalog.Point
+			p, err = eng.Run(jobCtx, claim.Source.ID, backup.RunOptions{SkipUnchanged: job.Scheduled, Rehash: job.Rehash}, rep)
+			switch {
+			case errors.Is(err, backup.ErrUnchanged):
+				err, finish.State = nil, clientapi.JobUnchanged
+			case err == nil:
+				finish.PointID, result.Point = p.ID, p.ID
+				result.Counts = map[string]int64{"files": p.FileCount, "added": p.AddedCount, "modified": p.ModifiedCount,
+					"deleted": p.DeletedCount, "skipped": p.SkippedCount, "new_bytes": p.NewObjectBytes}
+			}
+		case clientapi.KindRestore:
+			if job.Restore == nil {
+				err = errors.New("the restore job has no request")
+				break
+			}
+			root := ""
+			if r.cfg.RestoreRoot != nil {
+				root = r.cfg.RestoreRoot()
+			}
+			var m *restore.Manager
+			if m, err = NewRestorer(r.cfg.Conn, job.ID, claim.Source.ID, restoreRepo, root, r.log); err == nil {
+				var res restore.Result
+				if res, err = m.Execute(jobCtx, job.ID, *job.Restore, rep.Restore()); err == nil {
+					finish.Restore, result.Counts = &res, res
+				}
+			}
+		default:
+			err = fmt.Errorf("this program does not run jobs of the kind %q", job.Kind)
+		}
+	}
+	close(watching)
+
+	r.mu.Lock()
+	stopped := r.stopAsked
+	r.rep, r.cancel = nil, nil
+	r.mu.Unlock()
+	switch {
+	case err != nil && (stopped || rep.Canceled()) && jobCtx.Err() != nil:
+		finish = clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobCanceled}
+	case err != nil && ctx.Err() != nil:
+		// The program ends: the job ends as canceled, if the host can still be told in a moment; otherwise the host ends
+		// it when it hears nothing more.
+		end, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		_ = r.cfg.Conn.Call(end, clientapi.OpJobFinish, clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobCanceled,
+			Error: "the program on the computer ended"}, nil)
+		r.changed(func(s *Status) { s.Job = nil })
+		return nil
+	case err != nil:
+		finish = clientapi.JobFinishRequest{ID: job.ID, State: clientapi.JobFailed, Error: err.Error()}
+	}
+	_ = rep.Flush(ctx)
+	finishErr := r.cfg.Conn.Call(ctx, clientapi.OpJobFinish, finish, nil)
+	result.State, result.Error, result.Ended = finish.State, finish.Error, r.now()
+	if finish.State == clientapi.JobFailed {
+		r.log.Warn("a job failed", "job", job.ID, "kind", job.Kind, "err", finish.Error)
+	} else {
+		r.log.Info("a job ended", "job", job.ID, "kind", job.Kind, "state", finish.State)
+	}
+	if job.Kind == clientapi.KindBackup && r.cfg.Schedule != nil {
+		r.cfg.Schedule.SetLastBackup(claim.Source.ID, r.now())
+	}
+	r.changed(func(s *Status) {
+		s.Job = nil
+		s.Last[claim.Source.ID] = result
+	})
+	if finishErr != nil {
+		return signedOut(finishErr)
+	}
+	return nil
+}

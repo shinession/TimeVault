@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>TimeVault</title>
+<style>
+:root { --bg:#f5f6f8; --card:#fff; --text:#1d2330; --muted:#667085; --line:#e3e6ec; --accent:#2f6fde; --ok:#1f9d55; --warn:#b7791f; --bad:#d64545; }
+@media (prefers-color-scheme: dark) { :root { --bg:#16181d; --card:#1f232b; --text:#e6e8ec; --muted:#9aa3b2; --line:#2e3440; --accent:#5b8ff0; } }
+* { box-sizing: border-box; }
+body { margin:0; font: 14px/1.45 "Segoe UI", "Microsoft YaHei UI", sans-serif; background:var(--bg); color:var(--text); }
+header { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--line); background:var(--card); }
+header h1 { font-size:17px; margin:0; flex:1; }
+header select { font:inherit; width:auto; }
+main { padding:14px 18px 24px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; margin-bottom:12px; }
+.card h2 { font-size:14px; margin:0 0 10px; }
+label { display:block; margin:8px 0 3px; color:var(--muted); font-size:12px; }
+input[type=text], input[type=password], input[type=number], select, textarea { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; background:var(--bg); color:var(--text); }
+textarea { min-height:52px; resize:vertical; }
+.row { display:flex; gap:8px; align-items:center; }
+.row > * { flex:1; }
+.row > .fit { flex:0 0 auto; }
+button { font:inherit; padding:7px 13px; border-radius:6px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+button.danger { color:var(--bad); }
+button:disabled { opacity:.55; cursor:default; }
+.link { background:none; border:none; color:var(--accent); padding:0; cursor:pointer; }
+.muted { color:var(--muted); }
+.small { font-size:12px; }
+.msg { padding:9px 12px; border-radius:6px; margin-bottom:12px; border:1px solid; }
+.msg.ok { border-color:var(--ok); color:var(--ok); }
+.msg.bad { border-color:var(--bad); color:var(--bad); }
+.msg.note { border-color:var(--warn); color:var(--warn); }
+.dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; background:var(--muted); }
+.dot.on { background:var(--ok); } .dot.off { background:var(--bad); }
+.bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:6px 0 2px; }
+.bar > div { height:100%; background:var(--accent); }
+.folder { border-top:1px solid var(--line); padding:10px 0; }
+.folder:first-of-type { border-top:none; padding-top:0; }
+.folder .name { font-weight:600; }
+.path { font-family: Consolas, monospace; font-size:12px; word-break:break-all; }
+.actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; }
+.hidden { display:none; }
+.check { display:flex; gap:8px; align-items:flex-start; margin:8px 0; color:var(--text); font-size:14px; }
+.check input { margin-top:3px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>TimeVault</h1>
+  <select id="lang" title="Language / 语言">
+    <option value="">Windows</option><option value="en">English</option><option value="zh">中文</option>
+  </select>
+</header>
+<main id="main"></main>
+<script>
+"use strict";
+const T = {
+  en: {
+    connect_title: "Connect to the backup server", address: "Address of the server", address_hint: "As the IT department gave it, such as https://backup.example.com/tv",
+    connect: "Connect", server: "Server", change: "change", signin_title: "Sign in", windows_signin: "Sign in with my Windows account",
+    or_password: "or with the employee ID and password", login: "Employee ID", password: "Password", signin: "Sign in",
+    takeover: "This computer replaces my old one: take over its backups", takeover_name: "Name of the old computer",
+    takeover_note: "All folders are switched off after taking over: check each one, then switch it on.",
+    waiting_browser: "Waiting for the sign-in in the browser…", computer: "Computer", account: "Account", online: "Connected", offline: "Not connected",
+    space: "Space", of: "of", unlimited: "no limit", folders: "Folders", no_folders: "No folder is backed up yet. Add the folders with your documents.",
+    add_folder: "Add a folder", folder_path: "Folder", browse: "Browse…", folder_name: "Name (optional)", schedule: "Back up",
+    sched_0: "only when I ask", sched_60: "every hour", sched_240: "every 4 hours", sched_1440: "every day",
+    max_versions: "Keep at most this many versions of a file (0: no limit)", keep_days: "Keep deleted files for days (0: always)",
+    excludes: "Leave out (one pattern a line, such as *.tmp)", save: "Save", cancel: "Cancel", edit: "Settings", back_up_now: "Back up now",
+    on: "On", off: "Off", switch_on: "Switch on", switch_off: "Switch off", confirm_prune: "Yes, delete the backups beyond the new limit",
+    last: "Last", never: "not backed up yet", running: "Running", stop: "Stop", restore_running: "Restoring",
+    settings: "Settings", restore_root: "Restores go to", storage: "Where the backups are kept", storage_server: "On the server",
+    storage_folder: "In my own shared folder or NAS", storage_path: "Shared folder (\\\\server\\share\\folder)", storage_fixed_note: "This can change only before the first backup.",
+    snapshots: "Read files that are open in programs (Volume Shadow Copy)", snapshots_note: "Switch on only when the IT department agreed: security software may stop the program.",
+    autostart: "Start with Windows", history: "Browse and restore on the server", refresh: "Refresh", signout: "Sign out", quit: "Quit",
+    hide: "Close window", version: "Version", files: "files", added: "new", modified: "changed", deleted: "deleted", skipped: "skipped",
+    items: "items", phase: "Step", took_over: "This computer took over the backups of another one. Its folders are off: check each path and switch it on.",
+    backup: "Backup", restore: "Restore", succeeded: "done", unchanged: "nothing new", failed: "failed", canceled: "stopped",
+    m_connected: "Connected to {0}.", m_signed_in: "Signed in as {0}.", m_signed_out: "Signed out. The backups stay on the server.",
+    m_sign_in_ended: "The server ended the sign-in of this computer. Sign in again.", m_saved: "Saved.", m_backup_started: "The backup starts.",
+    m_job_stopped: "The job is being stopped.", m_unreachable: "The server cannot be reached.", m_old_host: "The server runs another version of TimeVault.",
+    m_no_folder: "That folder is not on this computer.", m_busy_here: "Wait until the last action is done.", m_sso_failed: "The sign-in with Windows did not work.",
+    m_invalid: "That cannot be used.", m_failed: "That did not work.", m_not_a_host: "That server keeps no computers.",
+    m_invalid_credentials: "The employee ID or the password is wrong.", m_throttled: "Too many attempts; try again in a while.",
+    m_directory_unavailable: "The user directory cannot be reached; try again later.", m_not_allowed: "Your account may not back up computers yet. Ask the IT department.",
+    m_machine_taken: "This computer belongs to another account, or it is a client already.", m_not_owner: "Your account has no computer of that name.",
+    m_other_host: "Your computer is kept by another server of the group.", m_unauthenticated: "Sign in again.", m_storage_fixed: "This computer has backups already; where they are cannot change.",
+    m_limit_lowered: "The lower limit deletes backups. Confirm it to go on.", m_busy: "A backup of the folder runs; try again in a moment.",
+    m_source_off: "The folder is switched off.", m_quota: "Your account has used its space. Ask the IT department.", m_no_space: "The server has too little free space.",
+    m_sso_off: "The server has no sign-in with Windows; use the password.", m_internal: "The server failed.", m_not_found: "Not found.",
+    ph_snapshot_preparing: "making a snapshot", ph_scanning: "looking for changes", ph_manifest_validating: "checking", ph_committing: "saving",
+    ph_committed: "saved", ph_planning: "planning", ph_restoring: "restoring", ph_done: "done"
+  },
+  zh: {
+    connect_title: "连接备份服务器", address: "服务器地址", address_hint: "按 IT 部门提供的填写，例如 https://backup.example.com/tv",
+    connect: "连接", server: "服务器", change: "更改", signin_title: "登录", windows_signin: "用我的 Windows 账号登录",
+    or_password: "或者用工号和密码登录", login: "工号", password: "密码", signin: "登录",
+    takeover: "这台电脑替换我的旧电脑：接管它的备份", takeover_name: "旧电脑的名称",
+    takeover_note: "接管后所有文件夹都会关闭：请逐个检查后再打开。",
+    waiting_browser: "正在等待浏览器中的登录…", computer: "电脑", account: "账号", online: "已连接", offline: "未连接",
+    space: "空间", of: "/", unlimited: "无上限", folders: "文件夹", no_folders: "还没有备份任何文件夹。请添加存放文档的文件夹。",
+    add_folder: "添加文件夹", folder_path: "文件夹", browse: "浏览…", folder_name: "名称（可选）", schedule: "备份频率",
+    sched_0: "仅在我要求时", sched_60: "每小时", sched_240: "每 4 小时", sched_1440: "每天",
+    max_versions: "每个文件最多保留的版本数（0：不限）", keep_days: "已删除文件保留天数（0：永久）",
+    excludes: "排除（每行一个模式，例如 *.tmp）", save: "保存", cancel: "取消", edit: "设置", back_up_now: "立即备份",
+    on: "开", off: "关", switch_on: "打开", switch_off: "关闭", confirm_prune: "是的，删除超出新上限的备份",
+    last: "上次", never: "尚未备份", running: "正在运行", stop: "停止", restore_running: "正在恢复",
+    settings: "设置", restore_root: "恢复到", storage: "备份保存位置", storage_server: "在服务器上",
+    storage_folder: "在我自己的共享文件夹或 NAS 中", storage_path: "共享文件夹（\\\\server\\share\\folder）", storage_fixed_note: "只能在第一次备份之前更改。",
+    snapshots: "读取正在被程序打开的文件（卷影复制）", snapshots_note: "仅在 IT 部门同意后打开：安全软件可能会阻止本程序。",
+    autostart: "随 Windows 启动", history: "在服务器上浏览和恢复", refresh: "刷新", signout: "退出登录", quit: "退出程序",
+    hide: "关闭窗口", version: "版本", files: "个文件", added: "新增", modified: "修改", deleted: "删除", skipped: "跳过",
+    items: "项", phase: "步骤", took_over: "这台电脑接管了另一台电脑的备份。它的文件夹已关闭：请检查每个路径后再打开。",
+    backup: "备份", restore: "恢复", succeeded: "完成", unchanged: "没有变化", failed: "失败", canceled: "已停止",
+    m_connected: "已连接到 {0}。", m_signed_in: "已以 {0} 的身份登录。", m_signed_out: "已退出登录。备份仍保留在服务器上。",
+    m_sign_in_ended: "服务器结束了这台电脑的登录。请重新登录。", m_saved: "已保存。", m_backup_started: "备份即将开始。",
+    m_job_stopped: "正在停止任务。", m_unreachable: "无法连接服务器。", m_old_host: "服务器运行的是另一个版本的 TimeVault。",
+    m_no_folder: "这台电脑上没有这个文件夹。", m_busy_here: "请等待上一个操作完成。", m_sso_failed: "Windows 登录没有成功。",
+    m_invalid: "无法使用该值。", m_failed: "操作没有成功。", m_not_a_host: "该服务器不保存电脑的备份。",
+    m_invalid_credentials: "工号或密码错误。", m_throttled: "尝试次数过多，请稍后再试。",
+    m_directory_unavailable: "无法连接用户目录，请稍后再试。", m_not_allowed: "你的账号还不能备份电脑。请联系 IT 部门。",
+    m_machine_taken: "这台电脑属于另一个账号，或者已经是客户端。", m_not_owner: "你的账号没有这个名称的电脑。",
+    m_other_host: "你的电脑由组内的另一台服务器保存。", m_unauthenticated: "请重新登录。", m_storage_fixed: "这台电脑已经有备份，保存位置不能再更改。",
+    m_limit_lowered: "降低上限会删除备份。请确认后继续。", m_busy: "该文件夹正在备份，请稍后再试。",
+    m_source_off: "该文件夹已关闭。", m_quota: "你的账号空间已用完。请联系 IT 部门。", m_no_space: "服务器的可用空间不足。",
+    m_sso_off: "服务器没有配置 Windows 登录，请用密码登录。", m_internal: "服务器出错。", m_not_found: "未找到。",
+    ph_snapshot_preparing: "正在创建快照", ph_scanning: "正在查找变化", ph_manifest_validating: "正在检查", ph_committing: "正在保存",
+    ph_committed: "已保存", ph_planning: "正在规划", ph_restoring: "正在恢复", ph_done: "完成"
+  }
+};
+let view = null, lang = "en", editing = null, adding = false, confirmPrune = false, lastKey = "";
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+const t = (k, ...a) => { let s = (T[lang] && T[lang][k]) || T.en[k] || k; a.forEach((v, i) => s = s.replace("{" + i + "}", v)); return s; };
+function bytes(n) { if (!n) return "0 B"; const u = ["B","KB","MB","GB","TB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + " " + u[i]; }
+function when(s) { if (!s || s.startsWith("0001")) return t("never"); const d = new Date(s); return d.toLocaleString(lang === "zh" ? "zh-CN" : undefined); }
+function message(m) {
+  if (!m) return "";
+  const text = t("m_" + m.key, esc(m.detail || "")) ;
+  const known = (T.en["m_" + m.key] !== undefined);
+  return `<div class="msg ${m.ok ? "ok" : "bad"}">${known ? text : esc(m.key)}${!m.ok && m.detail && known ? `<div class="small muted">${esc(m.detail)}</div>` : ""}</div>`;
+}
+async function call(name, ...args) {
+  try { await window[name](...args); }
+  catch (e) {
+    const s = String(e && e.message || e); const i = s.indexOf(": ");
+    view.message = { ok: false, key: i > 0 ? s.slice(0, i) : "failed", detail: i > 0 ? s.slice(i + 2) : s };
+    render(true);
+  }
+  poll();
+}
+function schedOptions(sel) { return [0, 60, 240, 1440].map(m => `<option value="${m}" ${m === sel ? "selected" : ""}>${t("sched_" + m)}</option>`).join(""); }
+function folderForm(f) {
+  const isNew = !f.id;
+  return `<div class="card"><h2>${isNew ? t("add_folder") : esc(f.name)}</h2>
+    <label>${t("folder_path")}</label><div class="row"><input type="text" id="f_path" value="${esc(f.root_path || "")}"><button class="fit" onclick="pick('f_path')">${t("browse")}</button></div>
+    <label>${t("folder_name")}</label><input type="text" id="f_name" value="${esc(f.name || "")}">
+    <label>${t("schedule")}</label><select id="f_sched">${schedOptions(f.schedule_minutes || 0)}</select>
+    <label>${t("max_versions")}</label><input type="number" min="0" id="f_versions" value="${f.max_versions || 0}">
+    <label>${t("keep_days")}</label><input type="number" min="0" id="f_days" value="${f.keep_deleted_days || 0}">
+    <label>${t("excludes")}</label><textarea id="f_excludes">${esc((f.excludes || []).join("\n"))}</textarea>
+    ${isNew ? "" : `<label class="check"><input type="checkbox" id="f_enabled" ${f.enabled ? "checked" : ""}> ${t("on")}</label>`}
+    ${confirmPrune ? `<label class="check"><input type="checkbox" id="f_confirm"> ${t("confirm_prune")}</label>` : ""}
+    <div class="actions"><button class="primary" onclick="saveFolder(${f.id || 0})">${t("save")}</button><button onclick="editing=null;adding=false;confirmPrune=false;render(true)">${t("cancel")}</button></div></div>`;
+}
+function saveFolder(id) {
+  const f = { id: id, name: $("f_name").value, path: $("f_path").value, schedule_minutes: +$("f_sched").value, max_versions: +$("f_versions").value || 0,
+    keep_deleted_days: +$("f_days").value || 0, excludes: $("f_excludes").value.split("\n"), enabled: id ? $("f_enabled").checked : true,
+    confirm_prune: !!($("f_confirm") && $("f_confirm").checked) };
+  pending = id ? "update" : "add";
+  call(id ? "tvUpdateFolder" : "tvAddFolder", f);
+}
+let pending = "";
+async function pick(id) { const p = await window.tvPickFolder(t("folder_path")); if (p) $(id).value = p; }
+function toggleFolder(id) { const f = (view.status.sources || []).find(x => x.id === id); if (!f) return; pending = "update"; call("tvUpdateFolder", { id: f.id, name: f.name, path: f.root_path, schedule_minutes: f.schedule_minutes || 0, max_versions: f.max_versions || 0, keep_deleted_days: f.keep_deleted_days || 0, excludes: f.excludes || [], enabled: !f.enabled }); }
+function progressText(job) {
+  const p = job.progress || {};
+  if (job.kind === "restore") return `${p.items || 0} / ${p.items_total || 0} ${t("items")} · ${bytes(p.bytes || 0)} / ${bytes(p.bytes_total || 0)}`;
+  return `${p.files || 0} ${t("files")} · ${t("added")} ${p.added || 0} · ${t("modified")} ${p.modified || 0} · ${bytes(p.bytes_hashed || 0)}`;
+}
+function lastText(l) {
+  if (!l) return t("never");
+  return `${t(l.kind)} ${t(l.state)} · ${when(l.ended)}${l.error ? ` <span class="small" style="color:var(--bad)">${esc(l.error)}</span>` : ""}`;
+}
+function renderConnect(v) {
+  return `<div class="card"><h2>${t("connect_title")}</h2><label>${t("address")}</label><input type="text" id="address" value="${esc(v.host || "")}" placeholder="https://">
+    <div class="small muted">${t("address_hint")}</div><div class="actions"><button class="primary" ${v.busy ? "disabled" : ""} onclick="call('tvConnect', $('address').value)">${t("connect")}</button></div></div>`;
+}
+function renderSignIn(v) {
+  const take = $("takeover") && $("takeover").checked;
+  return `<div class="card"><div class="small muted">${t("server")}: <b>${esc(v.host_name || "")}</b> ${esc(v.host)} · <button class="link" onclick="call('tvForgetHost')">${t("change")}</button></div></div>
+    <div class="card"><h2>${t("signin_title")}</h2>
+    ${v.sso ? `<p>${t("waiting_browser")}</p>` : `<div class="actions"><button class="primary" ${v.busy ? "disabled" : ""} onclick="call('tvSignInWindows', takeName())">${t("windows_signin")}</button></div>`}
+    <p class="small muted">${t("or_password")}</p>
+    <label>${t("login")}</label><input type="text" id="login" value="${esc($("login") ? $("login").value : "")}">
+    <label>${t("password")}</label><input type="password" id="password">
+    <label class="check"><input type="checkbox" id="takeover" ${take ? "checked" : ""} onchange="render(true)"> ${t("takeover")}</label>
+    <div id="takebox" class="${take ? "" : "hidden"}"><label>${t("takeover_name")}</label><input type="text" id="takename" value="${esc($("takename") ? $("takename").value : "")}"><div class="small muted">${t("takeover_note")}</div></div>
+    <div class="actions"><button ${v.busy ? "disabled" : ""} onclick="call('tvSignIn', $('login').value, $('password').value, takeName())">${t("signin")}</button></div></div>`;
+}
+function takeName() { return $("takeover") && $("takeover").checked ? $("takename").value : ""; }
+function renderReady(v) {
+  const s = v.status;
+  const quota = s.quota_bytes > 0 ? Math.min(100, Math.round(100 * s.used_bytes / s.quota_bytes)) : 0;
+  let html = `<div class="card"><div class="row"><div><div class="small muted">${t("computer")}</div><b>${esc(v.computer)}</b></div>
+      <div><div class="small muted">${t("account")}</div>${esc(v.owner_name)} <span class="muted small">${esc(v.owner)}</span></div></div>
+    <div class="small" style="margin-top:8px"><span class="dot ${s.online ? "on" : (s.last_sync && !s.last_sync.startsWith("0001") ? "off" : "")}"></span>${s.online ? t("online") : t("offline")} · ${t("server")} <b>${esc(v.host_name)}</b>${s.error ? ` · <span style="color:var(--bad)">${esc(s.error)}</span>` : ""}</div>
+    <div class="small muted" style="margin-top:8px">${t("space")}: ${bytes(s.used_bytes)} ${t("of")} ${s.quota_bytes > 0 ? bytes(s.quota_bytes) : t("unlimited")}</div>
+    ${s.quota_bytes > 0 ? `<div class="bar"><div style="width:${quota}%"></div></div>` : ""}</div>`;
+  if (v.took_over) html += `<div class="msg note">${t("took_over")}</div>`;
+  if (s.job) {
+    const src = (s.sources || []).find(x => x.id === s.job.source_id);
+    html += `<div class="card"><h2>${s.job.kind === "restore" ? t("restore_running") : t("running")}: ${esc(src ? src.name : "")}</h2>
+      <div class="small" id="job_phase"></div><div class="small muted" id="job_progress"></div><div class="small muted path" id="job_path"></div>
+      <div class="actions"><button class="danger" onclick="call('tvStopJob')">${t("stop")}</button></div></div>`;
+  }
+  if (editing !== null) {
+    const f = (s.sources || []).find(x => x.id === editing);
+    if (f) return html + folderForm(f);
+  }
+  if (adding) return html + folderForm({});
+  html += `<div class="card"><h2>${t("folders")}</h2>`;
+  if (!s.sources.length) html += `<p class="muted">${t("no_folders")}</p>`;
+  for (const f of s.sources) {
+    html += `<div class="folder"><div class="row"><div><span class="name">${esc(f.name)}</span> <span class="small muted">${f.enabled ? t("on") : t("off")} · ${t("sched_" + ([0,60,240,1440].includes(f.schedule_minutes || 0) ? (f.schedule_minutes || 0) : 0))}</span></div></div>
+      <div class="path muted">${esc(f.root_path)}</div><div class="small">${t("last")}: ${lastText((s.last || {})[f.id])}</div>
+      <div class="actions"><button ${!f.enabled || s.job || v.busy ? "disabled" : ""} onclick="call('tvBackUpNow', ${f.id})">${t("back_up_now")}</button>
+      <button onclick="editing=${f.id};adding=false;confirmPrune=false;render(true)">${t("edit")}</button>
+      <button onclick="toggleFolder(${f.id})">${f.enabled ? t("switch_off") : t("switch_on")}</button></div></div>`;
+  }
+  html += `<div class="actions"><button class="primary" onclick="adding=true;editing=null;confirmPrune=false;render(true)">${t("add_folder")}</button></div></div>`;
+  html += `<div class="card"><h2>${t("settings")}</h2>
+    <label>${t("restore_root")}</label><div class="row"><input type="text" id="restore_root" value="${esc(v.restore_root)}"><button class="fit" onclick="pick('restore_root')">${t("browse")}</button><button class="fit" onclick="call('tvSetRestoreRoot', $('restore_root').value)">${t("save")}</button></div>
+    <label>${t("storage")}</label><select id="storage" onchange="$('storage_path_box').className = this.value === 'folder' ? '' : 'hidden'">
+      <option value="server" ${s.storage !== "folder" ? "selected" : ""}>${t("storage_server")}</option><option value="folder" ${s.storage === "folder" ? "selected" : ""}>${t("storage_folder")}</option></select>
+    <div id="storage_path_box" class="${s.storage === "folder" ? "" : "hidden"}"><label>${t("storage_path")}</label><input type="text" id="storage_path" value="${esc(s.storage_path || "")}"></div>
+    <div class="row" style="margin-top:6px"><div class="small muted">${t("storage_fixed_note")}</div><button class="fit" onclick="call('tvSetStorage', $('storage').value, $('storage_path').value)">${t("save")}</button></div>
+    <label class="check"><input type="checkbox" ${v.snapshots ? "checked" : ""} onchange="call('tvSetSnapshots', this.checked)"> <span>${t("snapshots")}<br><span class="small muted">${t("snapshots_note")}</span></span></label>
+    ${v.autostart_available ? `<label class="check"><input type="checkbox" ${v.autostart ? "checked" : ""} onchange="call('tvSetAutostart', this.checked)"> ${t("autostart")}</label>` : ""}
+    </div>
+    <div class="actions"><button class="primary" onclick="call('tvOpenHistory')">${t("history")}</button><button onclick="call('tvRefresh')">${t("refresh")}</button>
+      <button onclick="call('tvSignOut')">${t("signout")}</button><button onclick="call('tvHide')">${t("hide")}</button><button class="danger" onclick="call('tvQuit')">${t("quit")}</button></div>`;
+  return html;
+}
+// keyOf is the view without what changes all the time (the progress of a job, the time of the last sync): the page is drawn
+// again only when the key changes, so that a click is not lost under a page that is drawn anew.
+function keyOf(v) {
+  const c = JSON.parse(JSON.stringify(v));
+  delete c.seq;
+  if (c.status) { delete c.status.last_sync; if (c.status.job) { delete c.status.job.phase; delete c.status.job.progress; } }
+  return JSON.stringify(c) + "|" + editing + "|" + adding + "|" + confirmPrune;
+}
+// updateJob writes the progress of the job that runs into its card.
+function updateJob() {
+  const job = view && view.status && view.status.job;
+  if (!job || !$("job_phase")) return;
+  const p = job.progress || {};
+  $("job_phase").textContent = t("phase") + ": " + (job.phase ? (T.en["ph_" + job.phase] ? t("ph_" + job.phase) : job.phase) : "");
+  $("job_progress").textContent = progressText(job);
+  $("job_path").textContent = p.current_path || p.current || "";
+}
+function render(force) {
+  if (!view) return;
+  lang = view.language || window.tvWindowsLang || "en";
+  $("lang").value = view.language || "";
+  const key = keyOf(view);
+  const active = document.activeElement;
+  const typing = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT");
+  // A form that the person fills in is not drawn again under the cursor.
+  if (!force && (key === lastKey || ((typing || editing !== null || adding) && view.busy === "" && !view.message))) { updateJob(); return; }
+  lastKey = key;
+  let html = message(view.message);
+  if (view.phase === "connect") html += renderConnect(view);
+  else if (view.phase === "signin") html += renderSignIn(view);
+  else html += renderReady(view);
+  html += `<div class="small muted">${t("version")} ${esc(view.version)}</div>`;
+  const keep = active && active.id ? { id: active.id, value: active.value, start: active.selectionStart } : null;
+  $("main").innerHTML = html;
+  if (keep && $(keep.id)) { const el = $(keep.id); if (el.type !== "password" && el.type !== "checkbox") el.value = keep.value; el.focus(); try { el.setSelectionRange(keep.start, keep.start); } catch (e) {} }
+  updateJob();
+}
+async function poll() {
+  try {
+    const v = await window.tvView();
+    const was = view;
+    view = v;
+    if (pending && !v.busy && v.message) {
+      if (v.message.ok) { editing = null; adding = false; confirmPrune = false; }
+      else if (v.message.key === "limit_lowered") confirmPrune = true;
+      pending = "";
+      render(true);
+      return;
+    }
+    render(!was || was.phase !== v.phase || was.busy !== v.busy);
+  } catch (e) {}
+}
+$("lang").addEventListener("change", e => call("tvSetLanguage", e.target.value));
+poll();
+setInterval(poll, 700);
+</script>
+</body>
+</html>

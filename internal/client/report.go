@@ -38,6 +38,9 @@ type JobReporter struct {
 	err      error
 	// canceled: the host said that somebody stopped the job on the pages.
 	canceled bool
+	// shownPhase and shownProgress are the last phase and progress, kept after they are sent, for the window (Shown).
+	shownPhase    string
+	shownProgress any
 }
 
 var _ backup.Reporter = (*JobReporter)(nil)
@@ -52,7 +55,7 @@ func NewJobReporter(conn *Conn, job int64, every time.Duration) *JobReporter {
 
 func (r *JobReporter) Phase(name string) {
 	r.mu.Lock()
-	r.phase = name
+	r.phase, r.shownPhase = name, name
 	r.mu.Unlock()
 	r.maybeFlush()
 }
@@ -61,7 +64,7 @@ func (r *JobReporter) Progress(p backup.Progress) { r.setProgress(p) }
 
 func (r *JobReporter) setProgress(p any) {
 	r.mu.Lock()
-	r.progress = p
+	r.progress, r.shownProgress = p, p
 	r.mu.Unlock()
 	r.maybeFlush()
 }
@@ -137,6 +140,13 @@ func (r *JobReporter) Canceled() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.canceled
+}
+
+// Shown is the last phase and progress of the job, as the window of the program shows them.
+func (r *JobReporter) Shown() (phase string, progress any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.shownPhase, r.shownProgress
 }
 
 // Err is the error of the last report, nil when it was taken.

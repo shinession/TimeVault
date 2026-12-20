@@ -84,6 +84,9 @@ type Options struct {
 	// Host keeps the clients on people's computers and answers their calls (client_api.go); nil when this server keeps
 	// none, and then every call but hello is answered with not_a_host.
 	Host *host.Host
+	// ClientProgram is the program that this server offers to the computers it keeps, so that they replace themselves
+	// with the version of their host: normally the program of the server itself, which is also the client. Empty: none.
+	ClientProgram string
 }
 
 // Server serves the web UI and the JSON API.
@@ -101,6 +104,8 @@ type Server struct {
 	csp      string
 	// peerSlots bounds the calls of other servers that this one serves at the same time (see peer.go).
 	peerSlots chan struct{}
+	// program is the SHA-256 of the program offered to the computers (client_program.go).
+	program programInfo
 }
 
 // New builds the server. webFS must contain the "templates" and "assets" folders.

@@ -78,6 +78,10 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientJobFinish(w, r)
 	case clientapi.OpJobItems:
 		s.clientJobItems(w, r)
+	case clientapi.OpProgram:
+		s.clientProgram(w, r)
+	case clientapi.OpProgramDownload:
+		s.clientProgramDownload(w, r)
 	case clientapi.OpCatalogWalk:
 		s.clientCatalogWalk(w, r)
 	case clientapi.OpContentObject, clientapi.OpContentPiece, clientapi.OpContentList:
@@ -352,7 +356,8 @@ func (s *Server) clientSync(w http.ResponseWriter, r *http.Request) {
 		s.clientFailed(w, r, err)
 		return
 	}
-	out := clientapi.SyncAnswer{Every: clientapi.SyncEvery, QuotaBytes: acct.QuotaBytes, UsedBytes: acct.UsedBytes, Jobs: make([]clientapi.Job, 0, len(queued))}
+	out := clientapi.SyncAnswer{Every: clientapi.SyncEvery, QuotaBytes: acct.QuotaBytes, UsedBytes: acct.UsedBytes, Jobs: make([]clientapi.Job, 0, len(queued)),
+		Storage: pc.Storage, StoragePath: pc.StoragePath, Version: s.opts.Version, Program: s.opts.ClientProgram != ""}
 	for _, j := range queued {
 		out.Jobs = append(out.Jobs, clientJob(j))
 	}

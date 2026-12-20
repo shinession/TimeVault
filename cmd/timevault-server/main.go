@@ -8,6 +8,8 @@
 //	timevault-server settings       list, get, set or reset the Site settings stored in the database
 //	timevault-server cluster        register this server in the register of the servers that share the database, list them, remove one
 //	timevault-server move-schema    move the tables of this server into another schema of the database
+//	timevault-server client [--background]  run the client on a person's computer (Windows): also what the program does
+//	                                when it is started without arguments and finds no setting of a server
 //	timevault-server version
 package main
 
@@ -63,6 +65,11 @@ func main() {
 	cmd := "serve"
 	if len(os.Args) > 1 {
 		cmd = os.Args[1]
+	} else if exe, err := os.Executable(); err == nil {
+		wd, _ := os.Getwd()
+		if startsAsClient(os.Args, os.Environ(), exe, wd) {
+			cmd = "client"
+		}
 	}
 	var err error
 	switch cmd {
@@ -82,6 +89,8 @@ func main() {
 		err = runCluster(os.Args[2:])
 	case "move-schema":
 		err = runMoveSchema(os.Args[2:])
+	case "client":
+		os.Exit(runClient(os.Args[2:]))
 	case "version", "-v", "--version":
 		fmt.Println("timevault-server", version)
 	case "help", "-h", "--help":
@@ -111,6 +120,9 @@ commands:
   cluster             register | list | remove <name>: the register of the servers that share the database,
                       each in a schema of its own (run "cluster help")
   move-schema         move the tables of this server into another schema of the database (run "move-schema help")
+  client              run the client on a person's computer (Windows); --background does not open its window.
+                      The program started without a command and with no setting of a server (no TIMEVAULT_*
+                      variable, no .env file) is the client too
   version             print the version
 
 The settings that the service needs before it can reach its database, and its secrets, are read from
@@ -685,11 +697,16 @@ func runServe(exe string, again *restart) error {
 		},
 	}
 
+	// A server that keeps clients offers its own program to them: it is also the client (docs/client-plan.md, 3.7).
+	clientProgram := ""
+	if clientHost != nil {
+		clientProgram = exe
+	}
 	// Everything that can fail to build comes before the workers start, so that a failure leaves nothing running.
 	handler, err := server.New(svc, am, web.FS, server.Options{
 		Version: version, Location: time.Local, CookieSecure: cfg.CookieSecure, Deployment: cfg.Describe(),
 		SSOHost: cfg.SSOHost, SSORequireSameIP: cfg.SSORequireSameIP, TrustedProxies: cfg.TrustedProxies, BasePath: cfg.BasePath,
-		AvatarURL: cfg.AvatarURL, Update: updates, Site: site, WebLog: webSink, Group: group, Host: clientHost,
+		AvatarURL: cfg.AvatarURL, Update: updates, Site: site, WebLog: webSink, Group: group, Host: clientHost, ClientProgram: clientProgram,
 	}, log)
 	if err != nil {
 		return err
