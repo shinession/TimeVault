@@ -79,6 +79,7 @@ func newHostHarness(t *testing.T) *hostHarness {
 		if keeper, err = host.New(host.Options{Registry: members.Registry(), Name: members.Name(), URL: dbURL, Root: filepath.Join(t.TempDir(), "clients")}); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(keeper.Close)
 	}
 	hh.harness = newHarnessOpts(t, tune, func(o *server.Options) { o.Group, o.Host = members, keeper })
 	if err := hh.reg.Detect(ctx); err != nil {
@@ -303,5 +304,81 @@ func TestAClientSetsUpWhereItsContentIsAndItsFolders(t *testing.T) {
 	// The folders of the client are not folders of the host.
 	if n, err := countRows(h.env.Pool, "sources"); err != nil || n != 1 {
 		t.Fatalf("folders of the host = %d, %v; want only its own", n, err)
+	}
+}
+
+func TestAClientRunsABackupJobOverTheProtocol(t *testing.T) {
+	h := newHostHarness(t)
+	in := h.signInClient("PC")
+	var docs clientapi.Source
+	if status := h.call(clientapi.OpSourceAdd, clientapi.SourceRequest{Name: "Documents", RootPath: `C:\Users\alice\Documents`}, in.Token, &docs); status != http.StatusOK {
+		t.Fatalf("sources/add = %d", status)
+	}
+
+	var started clientapi.JobStartAnswer
+	if status := h.call(clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: docs.ID, Rehash: true}, in.Token, &started); status != http.StatusOK ||
+		!started.Created || started.Job.Kind != clientapi.KindBackup || started.Job.SourceID != docs.ID || !started.Job.Rehash || started.Job.RequestedBy != userID {
+		t.Fatalf("jobs/start = %d %+v", status, started)
+	}
+	var sync clientapi.SyncAnswer
+	if status := h.call(clientapi.OpSync, clientapi.SyncRequest{Version: "1.4.0"}, in.Token, &sync); status != http.StatusOK || len(sync.Jobs) != 1 || sync.Jobs[0].ID != started.Job.ID {
+		t.Fatalf("sync = %d %+v; want the queued job", status, sync)
+	}
+
+	var claim clientapi.JobClaimAnswer
+	if status := h.call(clientapi.OpJobClaim, clientapi.JobRequest{ID: started.Job.ID}, in.Token, &claim); status != http.StatusOK ||
+		claim.Job.ID != started.Job.ID || claim.Source.RootPath != docs.RootPath || claim.ReportWithin != 120 {
+		t.Fatalf("jobs/claim = %d %+v", status, claim)
+	}
+	var e clientapi.Error
+	if status := h.call(clientapi.OpJobClaim, clientapi.JobRequest{ID: started.Job.ID}, in.Token, &e); status != http.StatusConflict || e.Key != clientapi.ErrBusy {
+		t.Fatalf("a second jobs/claim = %d %+v", status, e)
+	}
+	if status := h.call(clientapi.OpSync, clientapi.SyncRequest{Version: "1.4.0"}, in.Token, &sync); status != http.StatusOK || len(sync.Jobs) != 0 {
+		t.Fatalf("sync while the job runs = %d %+v; want nothing offered", status, sync)
+	}
+
+	report := clientapi.JobReportRequest{ID: started.Job.ID, Phase: "scanning", Progress: json.RawMessage(`{"phase":"scanning","files":7}`),
+		Events: []clientapi.JobEvent{{Level: "info", Message: "started"}}}
+	if status := h.call(clientapi.OpJobReport, report, in.Token, nil); status != http.StatusOK {
+		t.Fatalf("jobs/report = %d", status)
+	}
+	e = clientapi.Error{}
+	if status := h.call(clientapi.OpJobReport, clientapi.JobReportRequest{ID: started.Job.ID, Progress: json.RawMessage(`[1]`)}, in.Token, &e); status != http.StatusBadRequest || e.Key != clientapi.ErrInvalidRequest {
+		t.Fatalf("jobs/report with a progress that is not one = %d %+v", status, e)
+	}
+	if status := h.call(clientapi.OpJobFinish, clientapi.JobFinishRequest{ID: started.Job.ID, State: clientapi.JobFailed, Error: "the disk is full"}, in.Token, nil); status != http.StatusOK {
+		t.Fatalf("jobs/finish = %d", status)
+	}
+	for what, c := range map[string]struct {
+		op   string
+		body any
+		key  string
+	}{
+		"a report of the ended job": {clientapi.OpJobReport, clientapi.JobReportRequest{ID: started.Job.ID, Phase: "x"}, clientapi.ErrJobNotRunning},
+		"a claim of the ended job":  {clientapi.OpJobClaim, clientapi.JobRequest{ID: started.Job.ID}, clientapi.ErrNotQueued},
+		"a claim of no job":         {clientapi.OpJobClaim, clientapi.JobRequest{ID: 9999}, clientapi.ErrNotFound},
+		"a backup of no folder":     {clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: 9999}, clientapi.ErrNotFound},
+		"an end that is not one":    {clientapi.OpJobFinish, clientapi.JobFinishRequest{ID: started.Job.ID, State: "done"}, clientapi.ErrInvalidRequest},
+	} {
+		e = clientapi.Error{}
+		if status := h.call(c.op, c.body, in.Token, &e); status < 400 || e.Key != c.key {
+			t.Errorf("%s = %d %+v, want %s", what, status, e, c.key)
+		}
+	}
+	var state, reason string
+	if err := h.env.Pool.QueryRow(context.Background(), `SELECT state, error FROM `+pgx.Identifier{"tv_pc_pc_" + h.tag}.Sanitize()+`.jobs WHERE id = $1`, started.Job.ID).Scan(&state, &reason); err != nil ||
+		state != "failed" || reason != "the disk is full" {
+		t.Fatalf("the job in the schema of the client = %s %q, %v", state, reason, err)
+	}
+
+	// A folder that is switched off is not backed up.
+	off := clientapi.SourceUpdateRequest{ID: docs.ID, SourceRequest: clientapi.SourceRequest{Name: docs.Name, RootPath: docs.RootPath}, Enabled: false}
+	if status := h.call(clientapi.OpSourceUpdate, off, in.Token, nil); status != http.StatusOK {
+		t.Fatalf("sources/update = %d", status)
+	}
+	e = clientapi.Error{}
+	if status := h.call(clientapi.OpJobStart, clientapi.JobStartRequest{SourceID: docs.ID}, in.Token, &e); status != http.StatusConflict || e.Key != clientapi.ErrSourceOff {
+		t.Fatalf("jobs/start of a folder that is off = %d %+v", status, e)
 	}
 }

@@ -411,25 +411,25 @@ func receive[T any](t *testing.T, ch <-chan T, what string) T {
 
 func TestGateSharesRunsAndGivesASweepTheWholeRepository(t *testing.T) {
 	ctx := context.Background()
-	var g gate
-	if err := g.enter(ctx, nil); err != nil {
+	var g Gate
+	if err := g.Enter(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.enter(ctx, nil); err != nil {
+	if err := g.Enter(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if g.tryExclusive() {
+	if g.TryExclusive() {
 		t.Fatal("a sweep got the gate while two runs were in it")
 	}
-	g.leave()
-	if g.tryExclusive() {
+	g.Leave()
+	if g.TryExclusive() {
 		t.Fatal("a sweep got the gate while a run was in it")
 	}
-	g.leave()
-	if !g.tryExclusive() {
+	g.Leave()
+	if !g.TryExclusive() {
 		t.Fatal("a sweep was refused an idle gate")
 	}
-	if g.tryExclusive() {
+	if g.TryExclusive() {
 		t.Fatal("two sweeps got the gate")
 	}
 
@@ -438,28 +438,28 @@ func TestGateSharesRunsAndGivesASweepTheWholeRepository(t *testing.T) {
 	told := func() { waiting <- struct{}{} }
 	giveUp, cancel := context.WithCancel(ctx)
 	errs := make(chan error, 2)
-	go func() { errs <- g.enter(giveUp, told) }()
+	go func() { errs <- g.Enter(giveUp, told) }()
 	receive(t, waiting, "the run to wait for the sweep")
 	cancel()
 	if err := receive(t, errs, "the run to give up"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("a run that gave up waiting got %v", err)
 	}
-	go func() { errs <- g.enter(ctx, told) }()
+	go func() { errs <- g.Enter(ctx, told) }()
 	receive(t, waiting, "the second run to wait for the sweep")
 	select {
 	case err := <-errs:
 		t.Fatalf("a run got into the gate during a sweep: %v", err)
 	default:
 	}
-	g.release()
+	g.Release()
 	if err := receive(t, errs, "the run to go on after the sweep"); err != nil {
 		t.Fatalf("a run that waited for the sweep got %v", err)
 	}
-	if g.tryExclusive() {
+	if g.TryExclusive() {
 		t.Fatal("a sweep got the gate while the run that waited is in it")
 	}
-	g.leave()
-	if !g.tryExclusive() {
+	g.Leave()
+	if !g.TryExclusive() {
 		t.Fatal("the gate is not free after everyone left")
 	}
 }
@@ -502,4 +502,27 @@ func TestVerifyChecksAgainAPointThatWasPrunedWhileItWasRead(t *testing.T) {
 	if res, err := e.eng.Verify(ctx, e.pointAt(4).ID, false, nil); err != nil || res.OK() || res.ManifestOK || res.ManifestSkipped {
 		t.Fatalf("Verify of a tampered point = %+v, %v", res, err)
 	}
+}
+
+// TryEnter is the shared side for a run that must not wait: the backup of a client, which asks again later.
+func TestGateTryEnterNeverWaitsForASweep(t *testing.T) {
+	var g Gate
+	if !g.TryEnter() {
+		t.Fatal("TryEnter refused an idle gate")
+	}
+	if g.TryExclusive() {
+		t.Fatal("a sweep got the gate while a run that tried in is in it")
+	}
+	g.Leave()
+	if !g.TryExclusive() {
+		t.Fatal("a sweep was refused the gate after the run left")
+	}
+	if g.TryEnter() {
+		t.Fatal("TryEnter got in during a sweep")
+	}
+	g.Release()
+	if !g.TryEnter() {
+		t.Fatal("TryEnter refused the gate after the sweep")
+	}
+	g.Leave()
 }

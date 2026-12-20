@@ -147,6 +147,16 @@ func (r *Runner) Handle(kind string, h Handler) { r.handlers[kind] = h }
 // the same source or point is returned instead (created is then false); a
 // repeated idempotency key returns the original job.
 func (r *Runner) Enqueue(ctx context.Context, nj NewJob) (job Job, created bool, err error) {
+	job, created, err = Enqueue(ctx, r.pool, nj)
+	if created {
+		r.notify()
+	}
+	return job, created, err
+}
+
+// Enqueue is Runner.Enqueue for a queue that no Runner of this process works on: the jobs of a client on a person's
+// computer, which the computer runs itself (internal/host).
+func Enqueue(ctx context.Context, pool *pgxpool.Pool, nj NewJob) (job Job, created bool, err error) {
 	params, err := json.Marshal(nj.Params)
 	if err != nil {
 		return Job{}, false, fmt.Errorf("jobs: encode params: %w", err)
@@ -155,14 +165,14 @@ func (r *Runner) Enqueue(ctx context.Context, nj NewJob) (job Job, created bool,
 	if nj.IdempotencyKey != "" {
 		idem = nj.IdempotencyKey
 	}
-	job, err = scanJob(r.pool.QueryRow(ctx,
+	job, err = scanJob(pool.QueryRow(ctx,
 		`INSERT INTO jobs (kind, source_id, point_id, state, params, requested_by, idempotency_key)
 		 VALUES ($1, $2, $3, 'queued', $4, $5, $6)
 		 RETURNING `+jobColumns, nj.Kind, nj.SourceID, nj.PointID, params, nj.RequestedBy, idem))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-			existing, findErr := r.findDuplicate(ctx, nj)
+			existing, findErr := findDuplicate(ctx, pool, nj)
 			if findErr != nil {
 				return Job{}, false, findErr
 			}
@@ -170,13 +180,12 @@ func (r *Runner) Enqueue(ctx context.Context, nj NewJob) (job Job, created bool,
 		}
 		return Job{}, false, fmt.Errorf("jobs: enqueue: %w", err)
 	}
-	r.notify()
 	return job, true, nil
 }
 
-func (r *Runner) findDuplicate(ctx context.Context, nj NewJob) (Job, error) {
+func findDuplicate(ctx context.Context, pool *pgxpool.Pool, nj NewJob) (Job, error) {
 	if nj.IdempotencyKey != "" {
-		j, err := scanJob(r.pool.QueryRow(ctx,
+		j, err := scanJob(pool.QueryRow(ctx,
 			`SELECT `+jobColumns+` FROM jobs WHERE kind = $1 AND idempotency_key = $2`, nj.Kind, nj.IdempotencyKey))
 		if err == nil {
 			return j, nil
@@ -185,7 +194,7 @@ func (r *Runner) findDuplicate(ctx context.Context, nj NewJob) (Job, error) {
 			return Job{}, err
 		}
 	}
-	j, err := scanJob(r.pool.QueryRow(ctx,
+	j, err := scanJob(pool.QueryRow(ctx,
 		`SELECT `+jobColumns+` FROM jobs
 		 WHERE kind = $1 AND state IN ('queued', 'running')
 		   AND source_id IS NOT DISTINCT FROM $2 AND point_id IS NOT DISTINCT FROM $3
@@ -577,6 +586,21 @@ func List(ctx context.Context, pool *pgxpool.Pool, f Filter) ([]Job, error) {
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) { return scanJob(r) })
 	if err != nil {
 		return nil, fmt.Errorf("jobs: list: %w", err)
+	}
+	return out, nil
+}
+
+// Queued lists the queued jobs of the given kinds, oldest first, at most limit of them: the jobs that a client on a person's
+// computer is to run (internal/host).
+func Queued(ctx context.Context, pool *pgxpool.Pool, kinds []string, limit int) ([]Job, error) {
+	rows, err := pool.Query(ctx,
+		`SELECT `+jobColumns+` FROM jobs WHERE state = 'queued' AND kind = ANY($1::text[]) ORDER BY id LIMIT $2`, kinds, limit)
+	if err != nil {
+		return nil, fmt.Errorf("jobs: list queued: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) { return scanJob(r) })
+	if err != nil {
+		return nil, fmt.Errorf("jobs: list queued: %w", err)
 	}
 	return out, nil
 }

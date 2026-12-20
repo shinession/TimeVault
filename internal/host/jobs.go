@@ -1,0 +1,559 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"timevault/internal/audit"
+	"timevault/internal/backup"
+	"timevault/internal/catalog"
+	"timevault/internal/cluster"
+	"timevault/internal/jobs"
+)
+
+// The jobs of the clients (docs/client-plan.md, 3.4 and 3.5). A job of a client is a row of the jobs table in the schema of
+// the client, like a job of a server, so the pages show it the same way; but the computer runs it, not a worker of the
+// host. The computer starts a backup (StartBackup), learns of the queued jobs when it asks with Sync, claims one (Claim),
+// reports while it runs (Report) and says how it ended (Finish). While it runs, the host holds the source lock of the folder
+// in the schema of the client and, when the content is on this server, the shared side of the gate of the sweep of the
+// repository of the client, so that neither another backup of the folder nor the deletion of unreferenced content can come
+// in between. A job that is not reported for ReportWithin is ended as failed (CheckReports, Run).
+
+const (
+	// ReportWithin is how long a running job of a client may go without a report before the host ends it.
+	ReportWithin = 2 * time.Minute
+	// checkEvery is how often Run looks for jobs that are not reported.
+	checkEvery = 15 * time.Second
+	// The limits of one report.
+	maxPhase        = 64
+	maxEvents       = 100
+	maxEventMessage = 2000
+	maxJobError     = 1000
+	// finishTimeout bounds the end of a job, which must happen even when the call that asked for it is gone.
+	finishTimeout = 30 * time.Second
+	// maxOffered is how many queued jobs one Sync offers; the others follow.
+	maxOffered = 20
+)
+
+// Errors of the jobs of the clients.
+var (
+	// ErrSourceOff: the folder is switched off, so it is not backed up.
+	ErrSourceOff = errors.New("host: the folder is switched off")
+	// ErrNoSuchJob: the client has no job with that number.
+	ErrNoSuchJob = errors.New("host: this computer has no such job")
+	// ErrNotQueued: the job is not waiting to be run by the computer (it runs already, it ended, or it is not a job that a
+	// computer runs).
+	ErrNotQueued = errors.New("host: the job is not waiting to be run by this computer")
+	// ErrBusy: the computer runs another job, a backup of the folder holds its lock, or the repository is being swept.
+	// The computer tries again with its next Sync.
+	ErrBusy = errors.New("host: another job of this computer or of the folder runs, or its repository is being cleaned up")
+	// ErrJobNotRunning: the host does not run that job for the computer (it ended, it was not reported for too long, or
+	// the host restarted). The computer stops it.
+	ErrJobNotRunning = errors.New("host: the job does not run for this computer any more; stop it")
+)
+
+// clientKinds are the kinds of job that a computer runs itself. A restore and, with the content in its own shared folder, a
+// verification come with the catalog and the content of the clients.
+var clientKinds = []string{jobs.KindBackup}
+
+// backupParams are the parameters of a backup job, as the service writes them, so that the pages read both the same way.
+type backupParams struct {
+	SourceID  int64 `json:"source_id"`
+	Rehash    bool  `json:"rehash"`
+	Scheduled bool  `json:"scheduled"`
+}
+
+// running is a job that a client runs now.
+type running struct {
+	mu   sync.Mutex
+	pc   cluster.PC
+	pool *pgxpool.Pool
+	job  jobs.Job
+	src  catalog.Source
+	lock *catalog.SourceLock
+	// gate is held when the content of the client is on this server.
+	gate    *backup.Gate
+	started time.Time
+	// prevSeq is the newest committed recovery point of the folder when the job was claimed: the point a backup that
+	// succeeds names must be newer.
+	prevSeq int
+	// last is when the job was claimed or last reported.
+	last time.Time
+	done bool
+}
+
+// gateOf is the gate of the sweep of the repository of a client.
+func (h *Host) gateOf(pc cluster.PC) *backup.Gate {
+	h.jobsMu.Lock()
+	defer h.jobsMu.Unlock()
+	g := h.gates[pc.Name]
+	if g == nil {
+		g = &backup.Gate{}
+		h.gates[pc.Name] = g
+	}
+	return g
+}
+
+// SweepGate is the gate that the sweep of the repository of a client takes alone (TryExclusive) before it deletes
+// content, so that it never runs while the computer backs up.
+func (h *Host) SweepGate(pc cluster.PC) *backup.Gate { return h.gateOf(pc) }
+
+// StartBackup queues a backup of a folder of the client of a sign-in. A folder that has a backup queued or running gets
+// that one back (created is false). The folder must be on. rehash reads every file again instead of trusting its size and
+// time; scheduled says that the computer's own schedule asks for it.
+func (h *Host) StartBackup(ctx context.Context, token string, sourceID int64, rehash, scheduled bool) (jobs.Job, bool, error) {
+	pc, err := h.Client(ctx, token)
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	pool, err := h.ready(ctx, pc)
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	src, err := catalog.NewStore(pool).GetSource(ctx, sourceID)
+	switch {
+	case errors.Is(err, catalog.ErrNotFound):
+		return jobs.Job{}, false, ErrNoSuchSource
+	case err != nil:
+		return jobs.Job{}, false, err
+	case !src.Enabled:
+		return jobs.Job{}, false, ErrSourceOff
+	}
+	job, created, err := jobs.Enqueue(ctx, pool, jobs.NewJob{Kind: jobs.KindBackup, SourceID: &src.ID,
+		Params: backupParams{SourceID: src.ID, Rehash: rehash, Scheduled: scheduled}, RequestedBy: pc.Owner})
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	if created {
+		id := src.ID
+		_ = audit.New(pool, h.log).Record(ctx, audit.Event{Actor: pc.Owner, Action: audit.ActionBackupRequest, TargetType: "source",
+			TargetID: fmt.Sprint(id), SourceID: &id, Detail: map[string]any{"job": job.ID, "rehash": rehash, "scheduled": scheduled, "client": pc.Name}})
+	}
+	return job, created, nil
+}
+
+// Queued lists the jobs that wait for the computer of a client to run them, oldest first.
+func (h *Host) Queued(ctx context.Context, pc cluster.PC) ([]jobs.Job, error) {
+	pool, err := h.ready(ctx, pc)
+	if err != nil {
+		return nil, err
+	}
+	return jobs.Queued(ctx, pool, clientKinds, maxOffered)
+}
+
+// Claim gives a queued job of the client of a sign-in to its computer to run: the host takes the source lock of the folder
+// and, with the content on this server, the shared side of the gate of the sweep, and marks the job running. A computer runs
+// one job at a time; ErrBusy says to ask again later.
+func (h *Host) Claim(ctx context.Context, token string, jobID int64) (jobs.Job, catalog.Source, error) {
+	pc, err := h.Client(ctx, token)
+	if err != nil {
+		return jobs.Job{}, catalog.Source{}, err
+	}
+	pool, err := h.ready(ctx, pc)
+	if err != nil {
+		return jobs.Job{}, catalog.Source{}, err
+	}
+	// The place of the client is taken before the database is asked, so that two claims of one computer cannot both win.
+	r := &running{pc: pc, pool: pool}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h.jobsMu.Lock()
+	if h.active[pc.Name] != nil {
+		h.jobsMu.Unlock()
+		return jobs.Job{}, catalog.Source{}, ErrBusy
+	}
+	h.active[pc.Name] = r
+	h.jobsMu.Unlock()
+	claimed := false
+	defer func() {
+		if !claimed {
+			h.jobsMu.Lock()
+			delete(h.active, pc.Name)
+			h.jobsMu.Unlock()
+		}
+	}()
+
+	job, err := jobs.Get(ctx, pool, jobID)
+	switch {
+	case errors.Is(err, jobs.ErrNotFound):
+		return jobs.Job{}, catalog.Source{}, ErrNoSuchJob
+	case err != nil:
+		return jobs.Job{}, catalog.Source{}, err
+	case job.State != jobs.StateQueued || job.Kind != jobs.KindBackup || job.SourceID == nil:
+		return jobs.Job{}, catalog.Source{}, ErrNotQueued
+	}
+	cat := catalog.NewStore(pool)
+	src, err := cat.GetSource(ctx, *job.SourceID)
+	if err != nil {
+		return jobs.Job{}, catalog.Source{}, err
+	}
+	if !src.Enabled {
+		// The folder was switched off after the job was queued, for example by a take-over: the job does not run.
+		if _, err := pool.Exec(ctx, `UPDATE jobs SET state = 'canceled', error = 'the folder was switched off', finished_at = now()
+			WHERE id = $1 AND state = 'queued'`, job.ID); err != nil {
+			return jobs.Job{}, catalog.Source{}, err
+		}
+		return jobs.Job{}, catalog.Source{}, ErrSourceOff
+	}
+	lock, err := cat.LockSource(ctx, src.ID)
+	if errors.Is(err, catalog.ErrBusy) {
+		return jobs.Job{}, catalog.Source{}, ErrBusy
+	}
+	if err != nil {
+		return jobs.Job{}, catalog.Source{}, err
+	}
+	prevSeq := 0
+	if latest, err := cat.LatestCommitted(ctx, src.ID); err == nil {
+		prevSeq = latest.Seq
+	} else if !errors.Is(err, catalog.ErrNotFound) {
+		lock.Unlock()
+		return jobs.Job{}, catalog.Source{}, err
+	}
+	var gate *backup.Gate
+	if pc.Storage == cluster.StorageServer {
+		gate = h.gateOf(pc)
+		if !gate.TryEnter() {
+			lock.Unlock()
+			return jobs.Job{}, catalog.Source{}, ErrBusy
+		}
+	}
+	release := func() {
+		if gate != nil {
+			gate.Leave()
+		}
+		lock.Unlock()
+	}
+	tag, err := pool.Exec(ctx, `UPDATE jobs SET state = 'running', started_at = now(), phase = '' WHERE id = $1 AND state = 'queued'`, job.ID)
+	if err != nil {
+		release()
+		return jobs.Job{}, catalog.Source{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		release()
+		return jobs.Job{}, catalog.Source{}, ErrNotQueued
+	}
+	job.State = jobs.StateRunning
+	now := h.now()
+	r.job, r.src, r.lock, r.gate, r.started, r.last, r.prevSeq = job, src, lock, gate, now, now, prevSeq
+	claimed = true
+	h.log.Info("a client runs a job", "client", pc.Name, "job", job.ID, "kind", job.Kind, "source", src.ID)
+	return job, src, nil
+}
+
+// runningJob is the job that the client of a sign-in runs now, locked; the caller unlocks r.mu.
+func (h *Host) runningJob(ctx context.Context, token string, jobID int64) (*running, error) {
+	pc, err := h.Client(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	h.jobsMu.Lock()
+	r := h.active[pc.Name]
+	h.jobsMu.Unlock()
+	if r == nil {
+		return nil, ErrJobNotRunning
+	}
+	r.mu.Lock()
+	if r.done || r.job.ID != jobID {
+		r.mu.Unlock()
+		return nil, ErrJobNotRunning
+	}
+	return r, nil
+}
+
+// Event is a line of the log of a job.
+type Event struct{ Level, Message string }
+
+// Report is what a computer says about a job while it runs. Phase and Progress are left as they are when they are empty;
+// Progress is a backup.Progress in JSON.
+type Report struct {
+	Phase    string
+	Progress json.RawMessage
+	Events   []Event
+}
+
+func (rep Report) check() error {
+	if err := checkField("phase", rep.Phase, false, maxPhase); err != nil {
+		return err
+	}
+	if len(rep.Progress) > 0 {
+		var p backup.Progress
+		dec := json.NewDecoder(bytes.NewReader(rep.Progress))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&p); err != nil {
+			return fmt.Errorf("%w: the progress is not the progress of a backup: %v", ErrInvalid, err)
+		}
+	}
+	if len(rep.Events) > maxEvents {
+		return fmt.Errorf("%w: at most %d lines of the log in one report", ErrInvalid, maxEvents)
+	}
+	for _, e := range rep.Events {
+		switch {
+		case e.Level != "info" && e.Level != "warn" && e.Level != "error":
+			return fmt.Errorf("%w: %q is not a level of the log (info, warn or error)", ErrInvalid, e.Level)
+		case len(e.Message) > maxEventMessage || strings.TrimSpace(e.Message) == "":
+			return fmt.Errorf("%w: a line of the log is empty or longer than %d bytes", ErrInvalid, maxEventMessage)
+		case strings.IndexFunc(e.Message, func(r rune) bool { return unicode.IsControl(r) && r != '\t' }) >= 0:
+			return fmt.Errorf("%w: a line of the log holds a control character", ErrInvalid)
+		}
+	}
+	return nil
+}
+
+// Report records what the computer says about the job it runs, and that it is still there.
+func (h *Host) Report(ctx context.Context, token string, jobID int64, rep Report) error {
+	if err := rep.check(); err != nil {
+		return err
+	}
+	r, err := h.runningJob(ctx, token, jobID)
+	if err != nil {
+		return err
+	}
+	defer r.mu.Unlock()
+	var progress any
+	if len(rep.Progress) > 0 {
+		progress = []byte(rep.Progress)
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE jobs SET phase = CASE WHEN $2 = '' THEN phase ELSE $2 END, progress = coalesce($3::jsonb, progress)
+		WHERE id = $1 AND state = 'running'`, jobID, rep.Phase, progress); err != nil {
+		return fmt.Errorf("host: record the report of job %d: %w", jobID, err)
+	}
+	if len(rep.Events) > 0 {
+		rows := make([][]any, len(rep.Events))
+		for i, e := range rep.Events {
+			rows[i] = []any{jobID, e.Level, e.Message}
+		}
+		if _, err := r.pool.CopyFrom(ctx, pgx.Identifier{"job_events"}, []string{"job_id", "level", "message"}, pgx.CopyFromRows(rows)); err != nil {
+			return fmt.Errorf("host: record the log of job %d: %w", jobID, err)
+		}
+	}
+	r.last = h.now()
+	return nil
+}
+
+// How a job of a client ended (Outcome.State).
+const (
+	// OutcomeSucceeded: the backup committed its recovery point (Outcome.PointID).
+	OutcomeSucceeded = "succeeded"
+	// OutcomeUnchanged: a scheduled backup found nothing new and recorded nothing; the job is forgotten, as on a server.
+	OutcomeUnchanged = "unchanged"
+	// OutcomeFailed: the job failed (Outcome.Error says why).
+	OutcomeFailed = "failed"
+	// OutcomeCanceled: the person stopped the job on the computer.
+	OutcomeCanceled = "canceled"
+)
+
+// Outcome is how the computer says a job ended.
+type Outcome struct {
+	State   string
+	Error   string
+	PointID int64
+}
+
+// Finish ends the job that the computer ran: its result is recorded, an unfinished recovery point of the folder is removed,
+// and the lock and the gate are given back.
+func (h *Host) Finish(ctx context.Context, token string, jobID int64, out Outcome) error {
+	switch out.State {
+	case OutcomeSucceeded, OutcomeUnchanged, OutcomeCanceled:
+	case OutcomeFailed:
+		if strings.TrimSpace(out.Error) == "" {
+			return fmt.Errorf("%w: a failed job says why", ErrInvalid)
+		}
+	default:
+		return fmt.Errorf("%w: %q is not how a job ends (succeeded, unchanged, failed or canceled)", ErrInvalid, out.State)
+	}
+	if len(out.Error) > maxJobError {
+		out.Error = out.Error[:maxJobError]
+	}
+	r, err := h.runningJob(ctx, token, jobID)
+	if err != nil {
+		return err
+	}
+	defer r.mu.Unlock()
+	var point *catalog.Point
+	if out.State == OutcomeSucceeded {
+		p, err := catalog.NewStore(r.pool).GetPoint(ctx, out.PointID)
+		if errors.Is(err, catalog.ErrNotFound) || (err == nil && (p.SourceID != r.src.ID || p.State != catalog.StateCommitted || p.Seq <= r.prevSeq)) {
+			return fmt.Errorf("%w: a backup that succeeded names the recovery point of its folder that it committed", ErrInvalid)
+		}
+		if err != nil {
+			return err
+		}
+		point = &p
+	}
+	return h.end(ctx, r, out.State, out.Error, point)
+}
+
+// end ends a running job, with r.mu held. It is used when the computer finishes the job, when the job was not reported for
+// too long, and when the host stops.
+func (h *Host) end(ctx context.Context, r *running, state, reason string, point *catalog.Point) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishTimeout)
+	defer cancel()
+	defer func() {
+		r.done = true
+		if r.gate != nil {
+			r.gate.Leave()
+		}
+		r.lock.Unlock()
+		h.jobsMu.Lock()
+		if h.active[r.pc.Name] == r {
+			delete(h.active, r.pc.Name)
+		}
+		h.jobsMu.Unlock()
+	}()
+	cat := catalog.NewStore(r.pool)
+	took := max(h.now().Sub(r.started), time.Nanosecond)
+
+	// A recovery point that the job left unfinished is removed, under the lock the job held.
+	if state != OutcomeSucceeded {
+		pointState := catalog.StateFailed
+		if state == OutcomeCanceled || state == OutcomeUnchanged {
+			pointState = catalog.StateAborted
+		}
+		if err := h.abortBuilding(ctx, cat, r, pointState, reason); err != nil {
+			h.log.Error("an unfinished recovery point of a client could not be removed", "client", r.pc.Name, "job", r.job.ID, "error", err)
+		}
+	}
+	end := catalog.RunEnd{Duration: took}
+	if state == OutcomeSucceeded || state == OutcomeUnchanged {
+		end.WalkStarted = r.started
+	}
+	if err := cat.RecordRun(ctx, r.src.ID, end); err != nil {
+		h.log.Warn("the end of a backup of a client could not be recorded on its folder", "client", r.pc.Name, "source", r.src.ID, "error", err)
+	}
+
+	if state == OutcomeUnchanged {
+		if _, err := r.pool.Exec(ctx, `DELETE FROM jobs WHERE id = $1`, r.job.ID); err != nil {
+			return fmt.Errorf("host: forget job %d of the client %s: %w", r.job.ID, r.pc.Name, err)
+		}
+		h.log.Info("a client found nothing new to back up", "client", r.pc.Name, "job", r.job.ID)
+		return nil
+	}
+	jobState, errText := state, any(nil)
+	if state != OutcomeSucceeded {
+		errText = reason
+		if state == OutcomeCanceled && reason == "" {
+			errText = "canceled"
+		}
+	}
+	var pointID any
+	if point != nil {
+		pointID = point.ID
+	}
+	if _, err := r.pool.Exec(ctx, `UPDATE jobs SET state = $2, error = $3, point_id = coalesce($4, point_id), finished_at = now()
+		WHERE id = $1 AND state = 'running'`, r.job.ID, jobState, errText, pointID); err != nil {
+		return fmt.Errorf("host: record the end of job %d of the client %s: %w", r.job.ID, r.pc.Name, err)
+	}
+
+	sourceID := r.src.ID
+	rec := audit.New(r.pool, h.log)
+	if point == nil {
+		_ = rec.Record(ctx, audit.Event{Actor: r.job.RequestedBy, Action: audit.ActionBackupFinish, TargetType: "source", TargetID: fmt.Sprint(sourceID),
+			SourceID: &sourceID, Result: audit.ResultFailed, Duration: took,
+			Detail: map[string]any{"job": r.job.ID, "error": fmt.Sprint(errText), "client": r.pc.Name}})
+		h.log.Warn("a job of a client ended without a recovery point", "client", r.pc.Name, "job", r.job.ID, "state", state, "reason", errText)
+		return nil
+	}
+	_ = rec.Record(ctx, audit.Event{Actor: r.job.RequestedBy, Action: audit.ActionBackupFinish, TargetType: "point", TargetID: fmt.Sprint(point.ID),
+		SourceID: &sourceID, Result: audit.ResultOK, Duration: took,
+		Detail: map[string]any{"job": r.job.ID, "seq": point.Seq, "files": point.FileCount, "added": point.AddedCount, "modified": point.ModifiedCount,
+			"deleted": point.DeletedCount, "skipped": point.SkippedCount, "bytes": point.TotalBytes, "new_bytes": point.NewObjectBytes,
+			"new_objects": point.NewObjectCount, "client": r.pc.Name}})
+	h.log.Info("a client finished a backup", "client", r.pc.Name, "job", r.job.ID, "point", point.ID)
+	return nil
+}
+
+// abortBuilding marks the recovery points of the folder of a job that are still being built failed or aborted, and
+// removes what they wrote.
+func (h *Host) abortBuilding(ctx context.Context, cat *catalog.Store, r *running, state, reason string) error {
+	rows, err := r.pool.Query(ctx, `SELECT id FROM recovery_points WHERE source_id = $1 AND state = 'building'`, r.src.ID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	if reason == "" {
+		reason = "the job was stopped on the computer"
+	}
+	for _, id := range ids {
+		if err := cat.FailPoint(ctx, r.lock, catalog.Point{ID: id, SourceID: r.src.ID}, state, truncateReason(reason)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func truncateReason(s string) string {
+	if len(s) > maxJobError {
+		return s[:maxJobError]
+	}
+	return s
+}
+
+// CheckReports ends, as failed, the jobs of the clients that were not reported for ReportWithin, and says how many.
+func (h *Host) CheckReports(ctx context.Context) int {
+	h.jobsMu.Lock()
+	list := make([]*running, 0, len(h.active))
+	for _, r := range h.active {
+		list = append(list, r)
+	}
+	h.jobsMu.Unlock()
+	ended := 0
+	for _, r := range list {
+		r.mu.Lock()
+		if !r.done && r.lock != nil && h.now().Sub(r.last) > ReportWithin {
+			if err := h.end(ctx, r, OutcomeFailed, "the computer did not report for 2 minutes, so the job was ended", nil); err != nil {
+				h.log.Error("a job of a client that stopped reporting could not be ended", "client", r.pc.Name, "job", r.job.ID, "error", err)
+			}
+			ended++
+		}
+		r.mu.Unlock()
+	}
+	return ended
+}
+
+// Run ends the jobs that are not reported, until ctx ends.
+func (h *Host) Run(ctx context.Context) {
+	t := time.NewTicker(checkEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if n := h.CheckReports(ctx); n > 0 {
+				h.log.Warn("jobs of clients that stopped reporting were ended", "count", n)
+			}
+		}
+	}
+}
+
+// endAll ends every job that the clients run now, as failed.
+func (h *Host) endAll(ctx context.Context, reason string) {
+	h.jobsMu.Lock()
+	list := make([]*running, 0, len(h.active))
+	for _, r := range h.active {
+		list = append(list, r)
+	}
+	h.jobsMu.Unlock()
+	for _, r := range list {
+		r.mu.Lock()
+		if !r.done && r.lock != nil {
+			if err := h.end(ctx, r, OutcomeFailed, reason, nil); err != nil {
+				h.log.Error("a job of a client could not be ended", "client", r.pc.Name, "job", r.job.ID, "error", err)
+			}
+		}
+		r.mu.Unlock()
+	}
+}

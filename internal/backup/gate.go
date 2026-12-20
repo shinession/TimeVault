@@ -5,7 +5,9 @@ import (
 	"sync"
 )
 
-// gate keeps the deletion of repository objects apart from backups.
+// Gate keeps the deletion of repository objects apart from backups. An Engine has one for its own runs and sweeps; the
+// host of the clients on people's computers keeps one for each client whose content it has, because their backups run on
+// those computers (internal/host).
 //
 // A backup that meets a file whose content is already in the repository does not write it again, and the
 // content only becomes referenced when the run writes its versions into the catalog. Deleting object files
@@ -14,16 +16,16 @@ import (
 //
 // A sweep never waits: it gets the gate or is refused, so a backup is only ever held up by a sweep that is
 // running, never by one that is waiting for its turn. The zero value is ready to use.
-type gate struct {
+type Gate struct {
 	mu   sync.Mutex
 	runs int
 	// sweeping is closed when the sweep in progress ends; it is nil while there is none.
 	sweeping chan struct{}
 }
 
-// enter takes the shared side. It waits while a sweep is in progress, calling waiting (when it is not nil)
+// Enter takes the shared side. It waits while a sweep is in progress, calling waiting (when it is not nil)
 // once before it does, and gives up when ctx ends.
-func (g *gate) enter(ctx context.Context, waiting func()) error {
+func (g *Gate) Enter(ctx context.Context, waiting func()) error {
 	told := false
 	for {
 		g.mu.Lock()
@@ -46,15 +48,26 @@ func (g *gate) enter(ctx context.Context, waiting func()) error {
 	}
 }
 
-// leave gives back the shared side.
-func (g *gate) leave() {
+// TryEnter takes the shared side unless a sweep is in progress; it never waits.
+func (g *Gate) TryEnter() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.sweeping != nil {
+		return false
+	}
+	g.runs++
+	return true
+}
+
+// Leave gives back the shared side.
+func (g *Gate) Leave() {
 	g.mu.Lock()
 	g.runs--
 	g.mu.Unlock()
 }
 
-// tryExclusive takes the exclusive side, unless a run or another sweep has the gate.
-func (g *gate) tryExclusive() bool {
+// TryExclusive takes the exclusive side, unless a run or another sweep has the gate.
+func (g *Gate) TryExclusive() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.runs > 0 || g.sweeping != nil {
@@ -64,8 +77,8 @@ func (g *gate) tryExclusive() bool {
 	return true
 }
 
-// release gives back the exclusive side and lets the waiting runs go on.
-func (g *gate) release() {
+// Release gives back the exclusive side and lets the waiting runs go on.
+func (g *Gate) Release() {
 	g.mu.Lock()
 	close(g.sweeping)
 	g.sweeping = nil

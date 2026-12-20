@@ -15,6 +15,7 @@ import (
 	"timevault/internal/clientapi"
 	"timevault/internal/cluster"
 	"timevault/internal/host"
+	"timevault/internal/jobs"
 )
 
 // The calls of the clients on people's computers (internal/clientapi, docs/client-plan.md 3.4). The client is a program,
@@ -52,6 +53,14 @@ func (s *Server) handleClientAPI(w http.ResponseWriter, r *http.Request) {
 		s.clientSourceAdd(w, r)
 	case clientapi.OpSourceUpdate:
 		s.clientSourceUpdate(w, r)
+	case clientapi.OpJobStart:
+		s.clientJobStart(w, r)
+	case clientapi.OpJobClaim:
+		s.clientJobClaim(w, r)
+	case clientapi.OpJobReport:
+		s.clientJobReport(w, r)
+	case clientapi.OpJobFinish:
+		s.clientJobFinish(w, r)
 	default:
 		clientError(w, http.StatusNotFound, clientapi.ErrInvalidRequest, "no such operation")
 	}
@@ -106,6 +115,16 @@ func (s *Server) clientFailed(w http.ResponseWriter, r *http.Request, err error)
 		clientError(w, http.StatusConflict, clientapi.ErrLimitLowered, "a limit of versions or days cannot be lowered yet")
 	case errors.Is(err, catalog.ErrBusy):
 		clientError(w, http.StatusConflict, clientapi.ErrBusy, "a backup of this folder runs: try again when it has ended")
+	case errors.Is(err, host.ErrBusy):
+		clientError(w, http.StatusConflict, clientapi.ErrBusy, "another job of this computer or of the folder runs, or its repository is being cleaned up: try again with the next sync")
+	case errors.Is(err, host.ErrSourceOff):
+		clientError(w, http.StatusConflict, clientapi.ErrSourceOff, "the folder is switched off")
+	case errors.Is(err, host.ErrNoSuchJob):
+		clientError(w, http.StatusNotFound, clientapi.ErrNotFound, "this computer has no such job")
+	case errors.Is(err, host.ErrNotQueued):
+		clientError(w, http.StatusConflict, clientapi.ErrNotQueued, "the job does not wait to be run by this computer")
+	case errors.Is(err, host.ErrJobNotRunning):
+		clientError(w, http.StatusConflict, clientapi.ErrJobNotRunning, "the job does not run for this computer any more: stop it")
 	default:
 		id := newID()
 		noteRef(r.Context(), id)
@@ -204,7 +223,16 @@ func (s *Server) clientSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteUser(r.Context(), pc.Owner)
-	writeJSON(w, http.StatusOK, clientapi.SyncAnswer{Every: clientapi.SyncEvery, QuotaBytes: acct.QuotaBytes, UsedBytes: acct.UsedBytes})
+	queued, err := s.opts.Host.Queued(r.Context(), pc)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	out := clientapi.SyncAnswer{Every: clientapi.SyncEvery, QuotaBytes: acct.QuotaBytes, UsedBytes: acct.UsedBytes, Jobs: make([]clientapi.Job, 0, len(queued))}
+	for _, j := range queued {
+		out.Jobs = append(out.Jobs, clientJob(j))
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // clientRevoke ends the sign-in that the call carries: the client signs out.
@@ -304,4 +332,78 @@ func (s *Server) clientSourceUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, clientSource(src))
+}
+
+// clientJob is a job of a client as the protocol shows it.
+func clientJob(j jobs.Job) clientapi.Job {
+	out := clientapi.Job{ID: j.ID, Kind: j.Kind, RequestedBy: j.RequestedBy, CreatedAt: j.CreatedAt}
+	if j.SourceID != nil {
+		out.SourceID = *j.SourceID
+	}
+	var p struct {
+		Rehash    bool `json:"rehash"`
+		Scheduled bool `json:"scheduled"`
+	}
+	if err := json.Unmarshal(j.Params, &p); err == nil {
+		out.Rehash, out.Scheduled = p.Rehash, p.Scheduled
+	}
+	return out
+}
+
+// clientJobStart queues a backup of a folder of the client.
+func (s *Server) clientJobStart(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.JobStartRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	job, created, err := s.opts.Host.StartBackup(r.Context(), bearer(r), in.SourceID, in.Rehash, in.Scheduled)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientapi.JobStartAnswer{Job: clientJob(job), Created: created})
+}
+
+// clientJobClaim gives a queued job to the computer to run.
+func (s *Server) clientJobClaim(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.JobRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	job, src, err := s.opts.Host.Claim(r.Context(), bearer(r), in.ID)
+	if err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, clientapi.JobClaimAnswer{Job: clientJob(job), Source: clientSource(src), ReportWithin: int(host.ReportWithin.Seconds())})
+}
+
+// clientJobReport records how a running job goes.
+func (s *Server) clientJobReport(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.JobReportRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	rep := host.Report{Phase: in.Phase, Progress: in.Progress, Events: make([]host.Event, len(in.Events))}
+	for i, e := range in.Events {
+		rep.Events[i] = host.Event{Level: e.Level, Message: e.Message}
+	}
+	if err := s.opts.Host.Report(r.Context(), bearer(r), in.ID, rep); err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
+}
+
+// clientJobFinish records how a job ended.
+func (s *Server) clientJobFinish(w http.ResponseWriter, r *http.Request) {
+	var in clientapi.JobFinishRequest
+	if !decodeClient(w, r, &in) {
+		return
+	}
+	if err := s.opts.Host.Finish(r.Context(), bearer(r), in.ID, host.Outcome{State: in.State, Error: in.Error, PointID: in.PointID}); err != nil {
+		s.clientFailed(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct{}{})
 }

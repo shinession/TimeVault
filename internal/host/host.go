@@ -13,11 +13,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"timevault/internal/backup"
+	"timevault/internal/catalog"
 	"timevault/internal/cluster"
 	"timevault/internal/db"
 	"timevault/internal/repository"
@@ -57,6 +60,8 @@ type Options struct {
 	// (TIMEVAULT_CLIENT_ROOT).
 	Root string
 	Log  *slog.Logger
+	// Now is the clock of the time limit of the jobs of the clients; nil means time.Now. Only tests set it.
+	Now func() time.Time
 }
 
 // Host keeps the clients.
@@ -74,10 +79,24 @@ type Host struct {
 	// clientConns connections, and pgxpool closes a connection that has been idle for 30 minutes.
 	poolsMu sync.Mutex
 	pools   map[string]*pgxpool.Pool
+
+	// recovered are the schemas whose jobs this process has looked at since it started (see ready); recoverMu keeps the
+	// first use of a schema to one call at a time.
+	recoverMu sync.Mutex
+	recovered map[string]bool
+
+	// active is the job that each client runs now, by the name of the client (jobs.go); gates are the gates of the sweep
+	// of the repositories of the clients whose content is on this server, by name.
+	jobsMu sync.Mutex
+	active map[string]*running
+	gates  map[string]*backup.Gate
+
+	now func() time.Time
 }
 
-// clientConns is the size of the pool of one client: a client does one thing at a time.
-const clientConns = 2
+// clientConns is the size of the pool of one client: a client runs one job at a time, whose source lock holds one
+// connection while it runs, and asks one thing at a time.
+const clientConns = 3
 
 // New returns the Host. The register must have the clients (version 3).
 func New(o Options) (*Host, error) {
@@ -100,11 +119,17 @@ func New(o Options) (*Host, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, pools: map[string]*pgxpool.Pool{}}, nil
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Host{reg: o.Registry, name: o.Name, url: o.URL, root: root, log: log, now: now, pools: map[string]*pgxpool.Pool{},
+		recovered: map[string]bool{}, active: map[string]*running{}, gates: map[string]*backup.Gate{}}, nil
 }
 
-// Close closes the pools on the schemas of the clients.
+// Close ends the jobs that the clients run now, as failed, and closes the pools on the schemas of the clients.
 func (h *Host) Close() {
+	h.endAll(context.Background(), "the server that keeps this computer stopped while the job ran")
 	h.poolsMu.Lock()
 	defer h.poolsMu.Unlock()
 	for schema, p := range h.pools {
@@ -287,9 +312,39 @@ func (h *Host) clientPool(ctx context.Context, pc cluster.PC) (*pgxpool.Pool, er
 	return p, nil
 }
 
+// ready is the pool on the schema of a client, for everything but making the schema. The first time this process uses the
+// schema, a job that is still marked running there belongs to an earlier process of this host, which ended while the
+// computer ran it: the job is marked failed and its unfinished recovery points are aborted. No job of this process can be
+// running there yet, because a job is claimed through ready.
+func (h *Host) ready(ctx context.Context, pc cluster.PC) (*pgxpool.Pool, error) {
+	pool, err := h.clientPool(ctx, pc)
+	if err != nil {
+		return nil, err
+	}
+	h.recoverMu.Lock()
+	defer h.recoverMu.Unlock()
+	if h.recovered[pc.Schema] {
+		return pool, nil
+	}
+	tag, err := pool.Exec(ctx, `UPDATE jobs SET state = 'failed', finished_at = now(),
+		error = 'interrupted: the server that keeps this computer restarted while the job ran' WHERE state = 'running'`)
+	if err != nil {
+		return nil, fmt.Errorf("host: look at the jobs of the client %s: %w", pc.Name, err)
+	}
+	points, err := catalog.NewStore(pool).RecoverStalePoints(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("host: look at the recovery points of the client %s: %w", pc.Name, err)
+	}
+	if tag.RowsAffected() > 0 || points > 0 {
+		h.log.Warn("jobs of a client were interrupted by a restart of this server", "client", pc.Name, "jobs", tag.RowsAffected(), "points", points)
+	}
+	h.recovered[pc.Schema] = true
+	return pool, nil
+}
+
 // switchOff switches every folder of a client off and says how many were on.
 func (h *Host) switchOff(ctx context.Context, pc cluster.PC) (int64, error) {
-	pool, err := h.clientPool(ctx, pc)
+	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		return 0, err
 	}

@@ -108,10 +108,10 @@ func (e *Engine) SweepObjects(ctx context.Context, rep Reporter) (SweepStats, er
 	if rep == nil {
 		rep = NopReporter{}
 	}
-	if !e.gate.tryExclusive() {
+	if !e.gate.TryExclusive() {
 		return st, ErrSweepBusy
 	}
-	defer e.gate.release()
+	defer e.gate.Release()
 
 	rep.Phase(PhaseSweeping)
 	err := e.sweep(ctx, rep, e.now().Add(e.sweepBudget), &st)

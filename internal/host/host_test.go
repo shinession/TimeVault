@@ -82,6 +82,8 @@ func newEnv(t *testing.T) *env {
 	if e.host, err = host.New(host.Options{Registry: e.reg, Name: "alpha", URL: url, Root: filepath.Join(t.TempDir(), "clients")}); err != nil {
 		t.Fatal(err)
 	}
+	// Before the schemas are dropped (cleanups run last first).
+	t.Cleanup(e.host.Close)
 	return e
 }
 

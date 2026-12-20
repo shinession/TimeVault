@@ -49,7 +49,7 @@ type Engine struct {
 	protected   []string
 	snapshot    func(ctx context.Context, root string) (Snapshot, error)
 	// gate keeps backups and the deletion of repository objects apart.
-	gate gate
+	gate Gate
 	// sweepBudget is how long one sweep may run, and sweepBatch how many objects it asks the catalog for at a
 	// time. Tests make them small, and replace now, the clock the time limit is measured by.
 	sweepBudget time.Duration
@@ -117,10 +117,10 @@ func (e *Engine) Run(ctx context.Context, sourceID int64, opts RunOptions, rep R
 	// A sweep deletes object files, so no run may store content, or rely on content that is already stored,
 	// while one is in progress. The run waits before it locks the source, so that nothing is held meanwhile.
 	waiting := func() { rep.Event("info", "waiting for a sweep of the repository to finish") }
-	if err := e.gate.enter(ctx, waiting); err != nil {
+	if err := e.gate.Enter(ctx, waiting); err != nil {
 		return catalog.Point{}, fmt.Errorf("backup: waiting for the repository sweep to end: %w", err)
 	}
-	defer e.gate.leave()
+	defer e.gate.Leave()
 	lock, err := e.cat.LockSource(ctx, sourceID)
 	if err != nil {
 		return catalog.Point{}, err

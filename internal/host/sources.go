@@ -19,14 +19,14 @@ var (
 	// ErrNoSuchSource: the client has no folder with that number.
 	ErrNoSuchSource = errors.New("host: this computer has no such folder")
 	// ErrLimitLowered: lowering the versions kept or the days deleted files are kept needs the deletion of what is kept
-	// beyond the new limit, which the host does with the jobs of the clients; that is not built yet.
+	// beyond the new limit, which the host is to do with the prune of the clients (the daily maintenance); that is not built yet.
 	ErrLimitLowered = errors.New("host: a limit of versions or days cannot be lowered yet")
 )
 
 // recorder writes the audit trail of a client, in its own schema: what happens to the folders of a person's computer is
 // in the history of that computer, not in the audit trail of the host.
 func (h *Host) recorder(ctx context.Context, pc cluster.PC) (*audit.Logger, error) {
-	pool, err := h.clientPool(ctx, pc)
+	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (h *Host) Setup(ctx context.Context, token, storage, path string) (cluster.
 	if storage == pc.Storage && path == pc.StoragePath {
 		return pc, nil
 	}
-	pool, err := h.clientPool(ctx, pc)
+	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		return cluster.PC{}, err
 	}
@@ -111,7 +111,7 @@ func (h *Host) Sources(ctx context.Context, token string) (cluster.PC, []catalog
 	if err != nil {
 		return cluster.PC{}, nil, err
 	}
-	pool, err := h.clientPool(ctx, pc)
+	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		return cluster.PC{}, nil, err
 	}
@@ -142,7 +142,7 @@ func (h *Host) AddSource(ctx context.Context, token string, req SourceRequest) (
 	if err != nil {
 		return catalog.Source{}, err
 	}
-	pool, err := h.clientPool(ctx, pc)
+	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		return catalog.Source{}, err
 	}
@@ -173,7 +173,7 @@ func (h *Host) UpdateSource(ctx context.Context, token string, id int64, req Sou
 	if err != nil {
 		return catalog.Source{}, err
 	}
-	pool, err := h.clientPool(ctx, pc)
+	pool, err := h.ready(ctx, pc)
 	if err != nil {
 		return catalog.Source{}, err
 	}

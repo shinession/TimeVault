@@ -718,6 +718,10 @@ func runServe(exe string, again *restart) error {
 	if group != nil {
 		go group.Run(ctx)
 	}
+	if clientHost != nil {
+		// Ends the jobs of clients whose computers stopped reporting.
+		go clientHost.Run(ctx)
+	}
 	var scheduler sync.WaitGroup
 	scheduler.Add(1)
 	go func() {

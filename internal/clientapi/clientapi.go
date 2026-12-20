@@ -6,6 +6,11 @@
 // in a browser cannot send it without the browser asking first (CORS), and the host never answers that question.
 package clientapi
 
+import (
+	"encoding/json"
+	"time"
+)
+
 const (
 	// Path is where the calls are, below the base path of the host.
 	Path = "/api/client/v1/"
@@ -25,6 +30,10 @@ const (
 	OpSources      = "sources"
 	OpSourceAdd    = "sources/add"
 	OpSourceUpdate = "sources/update"
+	OpJobStart     = "jobs/start"
+	OpJobClaim     = "jobs/claim"
+	OpJobReport    = "jobs/report"
+	OpJobFinish    = "jobs/finish"
 )
 
 // Where the content of a client is (SetupRequest.Storage).
@@ -137,6 +146,89 @@ type SyncAnswer struct {
 	// QuotaBytes and UsedBytes are the limit of space of the account and what its clients use together.
 	QuotaBytes int64 `json:"quota_bytes"`
 	UsedBytes  int64 `json:"used_bytes"`
+	// Jobs are the jobs that wait for the computer to run them, oldest first: the ones it started itself and the ones
+	// asked for on the pages. It claims one at a time (jobs/claim).
+	Jobs []Job `json:"jobs"`
+}
+
+// The kinds of job that a computer runs (Job.Kind).
+const (
+	KindBackup = "backup"
+)
+
+// Job is a job of the client.
+type Job struct {
+	ID       int64  `json:"id"`
+	Kind     string `json:"kind"`
+	SourceID int64  `json:"source_id"`
+	// Rehash reads every file again instead of trusting its size and time; Scheduled says that the schedule of the
+	// computer asked for it, and that a backup that finds nothing new records nothing (unchanged in jobs/finish).
+	Rehash      bool      `json:"rehash,omitempty"`
+	Scheduled   bool      `json:"scheduled,omitempty"`
+	RequestedBy string    `json:"requested_by"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// JobStartRequest queues a backup of a folder (jobs/start). A folder that has one queued or running gets that one back.
+type JobStartRequest struct {
+	SourceID  int64 `json:"source_id"`
+	Rehash    bool  `json:"rehash,omitempty"`
+	Scheduled bool  `json:"scheduled,omitempty"`
+}
+
+// JobStartAnswer is the queued job; Created is false when it was queued already.
+type JobStartAnswer struct {
+	Job     Job  `json:"job"`
+	Created bool `json:"created"`
+}
+
+// JobRequest names a job (jobs/claim).
+type JobRequest struct {
+	ID int64 `json:"id"`
+}
+
+// JobClaimAnswer gives the job to the computer, with its folder. From now on the computer reports at least every
+// ReportWithin seconds (jobs/report), or the host ends the job as failed.
+type JobClaimAnswer struct {
+	Job          Job    `json:"job"`
+	Source       Source `json:"source"`
+	ReportWithin int    `json:"report_within"`
+}
+
+// JobEvent is a line of the log of a job: Level is info, warn or error.
+type JobEvent struct {
+	Level   string `json:"level"`
+	Message string `json:"message"`
+}
+
+// JobReportRequest says how a running job goes (jobs/report). Phase and Progress (the progress of a backup, as the
+// engine reports it) are left as they were when absent. At most 100 lines of the log in one report.
+type JobReportRequest struct {
+	ID       int64           `json:"id"`
+	Phase    string          `json:"phase,omitempty"`
+	Progress json.RawMessage `json:"progress,omitempty"`
+	Events   []JobEvent      `json:"events,omitempty"`
+}
+
+// How a job ends (JobFinishRequest.State).
+const (
+	// JobSucceeded: the backup committed its recovery point, PointID.
+	JobSucceeded = "succeeded"
+	// JobUnchanged: a backup found nothing new and recorded nothing; the job is forgotten.
+	JobUnchanged = "unchanged"
+	// JobFailed: the job failed; Error says why.
+	JobFailed = "failed"
+	// JobCanceled: the person stopped the job on the computer.
+	JobCanceled = "canceled"
+)
+
+// JobFinishRequest says how a job ended (jobs/finish). The host removes a recovery point that the job left unfinished and
+// gives back the lock of the folder.
+type JobFinishRequest struct {
+	ID      int64  `json:"id"`
+	State   string `json:"state"`
+	Error   string `json:"error,omitempty"`
+	PointID int64  `json:"point_id,omitempty"`
 }
 
 // Error is the answer to a call that failed: Key says why, for the program; Message says it for a person.
@@ -174,8 +266,16 @@ const (
 	ErrStorageFixed = "storage_fixed"
 	// ErrLimitLowered: a limit of versions or days cannot be lowered yet.
 	ErrLimitLowered = "limit_lowered"
-	// ErrBusy: a backup of the folder runs; try again when it has ended.
+	// ErrBusy: a backup of the folder runs, the computer runs another job, or the repository is being cleaned up; try
+	// again with the next sync.
 	ErrBusy = "busy"
+	// ErrSourceOff: the folder is switched off, so it is not backed up.
+	ErrSourceOff = "source_off"
+	// ErrNotQueued: the job does not wait to be run by the computer (it runs already, or it ended).
+	ErrNotQueued = "not_queued"
+	// ErrJobNotRunning: the host does not run that job for the computer any more (it ended, it was not reported for too
+	// long, or the host restarted): stop it.
+	ErrJobNotRunning = "job_not_running"
 	// ErrInternal: the host failed; its log has the details.
 	ErrInternal = "internal"
 )
