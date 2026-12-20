@@ -73,8 +73,7 @@ const T = {
     last: "Last", never: "not backed up yet", running: "Running", stop: "Stop", restore_running: "Restoring",
     settings: "Settings", restore_root: "Restores go to", storage: "Where the backups are kept", storage_server: "On the server",
     storage_folder: "In my own shared folder or NAS", storage_path: "Shared folder (\\\\server\\share\\folder)", storage_fixed_note: "This can change only before the first backup.",
-    snapshots: "Read files that are open in programs (Volume Shadow Copy)", snapshots_note: "Switch on only when the IT department agreed: security software may stop the program.",
-    searchable: "Make my folders searchable on the server (an index of the disk)", searchable_note: "The server can then search these folders and show the sizes of their subfolders. Switch on only when the IT department agreed: it reads the disk directly.",
+    searchable: "Make my folders searchable on the server (an index of the disk)", searchable_note: "The server can then search these folders and show the sizes of their subfolders. It keeps an index of the disk, as the servers do.",
     autostart: "Start with Windows", history: "Browse and restore on the server", refresh: "Refresh", signout: "Sign out", quit: "Quit",
     hide: "Close window", version: "Version", files: "files", added: "new", modified: "changed", deleted: "deleted", skipped: "skipped",
     items: "items", phase: "Step", took_over: "This computer took over the backups of another one. Its folders are off: check each path and switch it on.",
@@ -111,8 +110,7 @@ const T = {
     last: "上次", never: "尚未备份", running: "正在运行", stop: "停止", restore_running: "正在恢复",
     settings: "设置", restore_root: "恢复到", storage: "备份保存位置", storage_server: "在服务器上",
     storage_folder: "在我自己的共享文件夹或 NAS 中", storage_path: "共享文件夹（\\\\server\\share\\folder）", storage_fixed_note: "只能在第一次备份之前更改。",
-    snapshots: "读取正在被程序打开的文件（卷影复制）", snapshots_note: "仅在 IT 部门同意后打开：安全软件可能会阻止本程序。",
-    searchable: "让服务器可以搜索我的文件夹（磁盘索引）", searchable_note: "这样服务器就能搜索这些文件夹，并显示其子文件夹的大小。仅在 IT 部门同意后打开：它会直接读取磁盘。",
+    searchable: "让服务器可以搜索我的文件夹（磁盘索引）", searchable_note: "这样服务器就能搜索这些文件夹，并显示其子文件夹的大小。它会像服务器一样保存磁盘索引。",
     autostart: "随 Windows 启动", history: "在服务器上浏览和恢复", refresh: "刷新", signout: "退出登录", quit: "退出程序",
     hide: "关闭窗口", version: "版本", files: "个文件", added: "新增", modified: "修改", deleted: "删除", skipped: "跳过",
     items: "项", phase: "步骤", took_over: "这台电脑接管了另一台电脑的备份。它的文件夹已关闭：请检查每个路径后再打开。",
@@ -242,7 +240,6 @@ function renderReady(v) {
       <option value="server" ${s.storage !== "folder" ? "selected" : ""}>${t("storage_server")}</option><option value="folder" ${s.storage === "folder" ? "selected" : ""}>${t("storage_folder")}</option></select>
     <div id="storage_path_box" class="${s.storage === "folder" ? "" : "hidden"}"><label>${t("storage_path")}</label><input type="text" id="storage_path" value="${esc(s.storage_path || "")}"></div>
     <div class="row" style="margin-top:6px"><div class="small muted">${t("storage_fixed_note")}</div><button class="fit" onclick="call('tvSetStorage', $('storage').value, $('storage_path').value)">${t("save")}</button></div>
-    <label class="check"><input type="checkbox" ${v.snapshots ? "checked" : ""} onchange="call('tvSetSnapshots', this.checked)"> <span>${t("snapshots")}<br><span class="small muted">${t("snapshots_note")}</span></span></label>
     ${v.search_available ? `<label class="check"><input type="checkbox" ${v.searchable ? "checked" : ""} onchange="call('tvSetSearchable', this.checked)"> <span>${t("searchable")}<br><span class="small muted">${t("searchable_note")}</span></span></label>` : ""}
     ${v.autostart_available ? `<label class="check"><input type="checkbox" ${v.autostart ? "checked" : ""} onchange="call('tvSetAutostart', this.checked)"> ${t("autostart")}</label>` : ""}
     </div>

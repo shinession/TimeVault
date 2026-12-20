@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"timevault/internal/backup"
 	"timevault/internal/client"
 	"timevault/internal/clientapi"
 	"timevault/internal/cluster"
@@ -40,10 +39,8 @@ type Options struct {
 	HTTP *http.Client
 	// OpenURL opens an address in the browser of the person (single sign-on, the pages of the host).
 	OpenURL func(string) error
-	// Snapshot makes a snapshot of the volume of a folder (VSS); used when the settings switch snapshots on.
-	Snapshot func(ctx context.Context, root string) (backup.Snapshot, error)
 	// Index starts the search index of the computer over the folders that roots gives, until ctx ends, and returns its
-	// provider; used when the settings switch the search on. Nil: the computer has no search.
+	// provider; used unless the person switched the search off. Nil: the computer has no search.
 	Index func(ctx context.Context, roots func(context.Context) ([]string, error)) search.Provider
 	// Update replaces the program with the one the host offers (SelfUpdate); nil: no update. Restart is called when it
 	// did: the program ends and starts again; it must return at once.
@@ -112,7 +109,6 @@ type View struct {
 	// SSO is set while a single sign-on waits for the browser.
 	SSO                *SSOView `json:"sso,omitempty"`
 	RestoreRoot        string   `json:"restore_root"`
-	Snapshots          bool     `json:"snapshots"`
 	Searchable         bool     `json:"searchable"`
 	SearchAvailable    bool     `json:"search_available"`
 	Autostart          bool     `json:"autostart"`
@@ -213,25 +209,22 @@ func (a *App) startRunner() {
 	if a.runner != nil || a.closing || s.Host == "" || a.o.Store.Token() == "" {
 		return
 	}
-	var snapshot func(ctx context.Context, root string) (backup.Snapshot, error)
-	if s.Snapshots {
-		snapshot = a.o.Snapshot
-	}
 	upd := a.o.Update
 	if !a.updatesFrom(s.Host) {
 		upd = nil
 	}
 	r := client.NewRunner(client.RunnerConfig{
-		Conn: a.conn(s), Version: a.o.Version, Computer: a.o.Computer, RestoreRoot: a.restoreRoot, Snapshot: snapshot,
+		Conn: a.conn(s), Version: a.o.Version, Computer: a.o.Computer, RestoreRoot: a.restoreRoot,
 		Schedule: a.o.Store, Update: upd, OnChange: a.changed, Log: a.log, Retry: a.o.RunnerRetry,
 	})
 	ctx, cancel := context.WithCancel(a.ctx)
 	done := make(chan struct{})
 	a.runner, a.stopRun, a.runDone = r, cancel, done
 	// The listener answers the requests of the pages (the live view, the search) and wakes the runner for a job to start
-	// at once (1.5.0). The index, when the person switched the search on, covers the monitored folders.
+	// at once (1.5.0). The index, unless the person switched the search off, covers the monitored folders. Backups read the
+	// files as they are, as on a server: the client makes no snapshots (VSS) in this version.
 	var provider search.Provider
-	if s.Searchable && a.o.Index != nil {
+	if !s.SearchOff && a.o.Index != nil {
 		provider = a.o.Index(ctx, func(context.Context) ([]string, error) {
 			var roots []string
 			for _, src := range r.Status().Sources {
@@ -288,8 +281,7 @@ func (a *App) stopRunner(timeout time.Duration) {
 	}
 }
 
-// restartRunner starts the runner again, so that a changed setting (snapshots) applies; a job that runs goes on to its end
-// first only if the person waits: it is stopped.
+// restartRunner starts the runner again, so that a changed setting (the search) applies; a job that runs is stopped.
 func (a *App) restartRunner() {
 	a.stopRunner(30 * time.Second)
 	a.startRunner()
@@ -299,8 +291,8 @@ func (a *App) restartRunner() {
 func (a *App) View() View {
 	s := a.o.Store.Get()
 	v := View{Version: a.o.Version, Computer: a.o.Computer, Host: s.Host, HostName: s.HostName, Client: s.Client, Owner: s.Owner,
-		OwnerName: s.OwnerName, RestoreRoot: a.restoreRoot(), Snapshots: s.Snapshots, TookOver: s.TookOver, Language: s.Language,
-		Searchable: s.Searchable, SearchAvailable: a.o.Index != nil}
+		OwnerName: s.OwnerName, RestoreRoot: a.restoreRoot(), TookOver: s.TookOver, Language: s.Language,
+		Searchable: a.o.Index != nil && !s.SearchOff, SearchAvailable: a.o.Index != nil}
 	switch {
 	case s.Host == "":
 		v.Phase = PhaseConnect
@@ -775,22 +767,12 @@ func (a *App) SetRestoreRoot(path string) error {
 	return nil
 }
 
-// SetSnapshots switches the snapshots of backups (VSS) on or off; it applies from the next backup.
-func (a *App) SetSnapshots(on bool) error {
-	if err := a.o.Store.Update(func(s *Settings) { s.Snapshots = on }); err != nil {
-		return err
-	}
-	go a.restartRunner()
-	a.changed()
-	return nil
-}
-
 // SetSearchable switches the search index of the computer on or off; it applies at once.
 func (a *App) SetSearchable(on bool) error {
 	if a.o.Index == nil {
 		return invalid(MsgInvalid, "this program has no search")
 	}
-	if err := a.o.Store.Update(func(s *Settings) { s.Searchable = on }); err != nil {
+	if err := a.o.Store.Update(func(s *Settings) { s.SearchOff = !on }); err != nil {
 		return err
 	}
 	go a.restartRunner()

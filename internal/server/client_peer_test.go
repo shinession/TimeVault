@@ -24,9 +24,6 @@ func TestAnotherServerAsksTheHostForTheLiveViewOfAComputer(t *testing.T) {
 		o.Index = func(context.Context, func(context.Context) ([]string, error)) search.Provider { return mock }
 	})
 	mock = search.NewMock([]search.Result{{Name: "budget.xlsx", Path: filepath.Join(p.dir, "budget.xlsx"), Size: 3, ModTime: time.Now()}})
-	if err := p.app.SetSearchable(true); err != nil {
-		t.Fatal(err)
-	}
 	if err := p.app.Connect(lp.beta.srv.URL); err != nil {
 		t.Fatal(err)
 	}

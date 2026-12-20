@@ -40,12 +40,9 @@ type Settings struct {
 	Token string `json:"token,omitempty"`
 	// RestoreRoot is the folder below which restores are written.
 	RestoreRoot string `json:"restore_root,omitempty"`
-	// Snapshots: backups read the folders from a snapshot of their volume (VSS), so that files in use are backed up.
-	// Off unless the person switches it on (docs/client-plan.md, 6).
-	Snapshots bool `json:"snapshots,omitempty"`
-	// Searchable: the computer keeps an index of its monitored folders (the NTFS index), so that the pages can search
-	// them and show the sizes of folders (1.5.0). It reads the disk directly; off unless the person switches it on.
-	Searchable bool `json:"searchable,omitempty"`
+	// SearchOff: the person switched the search index of the computer off. Otherwise the computer keeps the NTFS index of
+	// its monitored folders, as a server does, so that the pages can search them and show the sizes of folders (1.5.0).
+	SearchOff bool `json:"search_off,omitempty"`
 	// AutostartSet: the program has set up its start with Windows once; after that it is the person's choice.
 	AutostartSet bool `json:"autostart_set,omitempty"`
 	// Language of the window: "" (that of Windows), en or zh.
@@ -73,8 +70,8 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &all); err != nil {
 		return err
 	}
-	for _, k := range []string{"host", "host_name", "client", "owner", "owner_name", "token", "restore_root", "snapshots",
-		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at", "searchable"} {
+	for _, k := range []string{"host", "host_name", "client", "owner", "owner_name", "token", "restore_root", "search_off",
+		"autostart_set", "language", "last_backup", "took_over", "update_version", "update_at"} {
 		delete(all, k)
 	}
 	*s = Settings(p)

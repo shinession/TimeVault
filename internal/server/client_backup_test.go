@@ -342,7 +342,11 @@ func TestTheEngineOfAComputerStoresItsContentOnTheHost(t *testing.T) {
 		t.Fatalf("the download of content that is not there = %d %+v", status, e)
 	}
 
-	// Beyond the limit of the account the backup fails, and says why.
+	// Beyond the limit of the account the backup fails, and says why. The limit is set from the space used now: the second
+	// backup added pieces of random sizes.
+	if pc, err = h.reg.PC(ctx, c.name); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.reg.AllowAccount(ctx, userID, "", pc.UsedBytes+(2<<20), "test"); err != nil {
 		t.Fatal(err)
 	}

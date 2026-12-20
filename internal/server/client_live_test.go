@@ -36,8 +36,9 @@ func TestTheLiveViewAndTheSearchOfAComputerComeFromTheComputer(t *testing.T) {
 		o.Index = func(context.Context, func(context.Context) ([]string, error)) search.Provider { return mock }
 	})
 	mock = search.NewMock([]search.Result{{Name: "q4-report.txt", Path: filepath.Join(p.dir, "sub", "q4-report.txt"), Size: 7, ModTime: time.Now()}})
-	if err := p.app.SetSearchable(true); err != nil {
-		t.Fatal(err)
+	// The search of the computer is on unless the person switches it off.
+	if v := p.app.View(); !v.Searchable || !v.SearchAvailable {
+		t.Fatalf("a new program: searchable %v, available %v; want the search on", v.Searchable, v.SearchAvailable)
 	}
 	if err := p.app.Connect(h.srv.URL); err != nil {
 		t.Fatal(err)

@@ -11,19 +11,20 @@ The live view, the search and an immediate "Back up now" of people's computers (
 ### Added
 
 - **The current files of a computer** on the Explorer and in `GET /api/v1/files`, read from the computer's disk while it is connected, marked against its newest recovery point, with what was deleted since. The host asks the computer over a call that the computer keeps open (`listen`, `answer`); a computer that is not connected answers `503` `client_offline`.
-- **The search of a computer** with its own NTFS index, which the person switches on in the window (**Make my folders searchable on the server**); with it the folders also show the sizes of their subfolders.
+- **The search of a computer** with its own NTFS index, as on the servers: on by default, and the person can switch it off in the window (**Make my folders searchable on the server**); with it the folders also show the sizes of their subfolders.
 - **Back up now at once:** a backup or a restore queued on the pages wakes the computer up, and it starts within a second instead of within 15 seconds.
 - **Another server of the group** shows the current files and the search of a computer through its host, with the new server-to-server operations `client-live` and `client-search`.
 
 ### Changed
 
+- The client makes no snapshots (VSS) for now; the switch for them is gone from its window (decided on 2026-12-20).
 - The version number is 1.5.0, also in the file properties of the program (its resource file was regenerated), which now describe it as "TimeVault (server and client)".
 
 ### Upgrading
 
 1. Update the hosts and the other servers (their order does not matter; a server that does not know the new operations answers `404`, and the pages say that the computer cannot be asked), then the computers: from a host reached with https they update themselves.
 2. For the live view through another server, both servers need their cluster key (`TIMEVAULT_CLUSTER_KEY`), as for the live view of another server's folders.
-3. The search of a computer stays off until its owner switches it on; agree with the people responsible for security software first.
+3. The computers keep the NTFS index of their monitored folders unless their owner switches it off. They make no snapshots (VSS): the option of 1.4.0 is gone, and a backup reads the files as they are, as on the servers.
 
 ## 1.4.0
 
@@ -633,19 +634,20 @@ TimeVault 每个版本改了什么，以及升级时要做什么。最新的在�
 ### 新增
 
 - **电脑上的当前文件**显示在资源浏览器和 `GET /api/v1/files` 中，在电脑连接期间从它的磁盘读取，与它最新的恢复点对照标记，并列出此后被删除的内容。主机通过电脑保持打开的调用（`listen`、`answer`）询问电脑；未连接的电脑回答 `503` `client_offline`。
-- **电脑的搜索**使用它自己的 NTFS 索引，由本人在窗口中打开（**让服务器可以搜索我的文件夹**）；打开后，文件夹还会显示其子文件夹的大小。
+- **电脑的搜索**和服务器一样使用它自己的 NTFS 索引：默认开启，本人可以在窗口中关闭（**让服务器可以搜索我的文件夹**）；开启时，文件夹还会显示其子文件夹的大小。
 - **立即备份：** 在页面上排队的备份或恢复会唤醒电脑，它会在一秒内开始，而不是在 15 秒之内。
 - **组内的其他服务器**通过电脑的主机显示电脑上的当前文件和搜索，使用新的服务器间操作 `client-live` 和 `client-search`。
 
 ### 变更
 
+- 客户端暂不创建快照（VSS）；窗口中的相应开关已去掉（2026-12-20 决定）。
 - 版本号为 1.5.0，程序的文件属性中也是如此（资源文件已重新生成），文件说明现在是"TimeVault (server and client)"。
 
 ### 升级
 
 1. 先更新主机和其他服务器（顺序无关；不认识新操作的服务器回答 `404`，页面会说明无法询问该电脑），再更新电脑：通过 https 访问主机的电脑会自动更新。
 2. 要通过其他服务器实时浏览，两台服务器都需要自己的集群密钥（`TIMEVAULT_CLUSTER_KEY`），和实时浏览其他服务器的文件夹一样。
-3. 电脑的搜索保持关闭，直到所有者打开它；请先与负责安全软件的人员达成一致。
+3. 电脑会为它的监控文件夹保存 NTFS 索引，除非所有者关闭它。电脑不创建快照（VSS）：1.4.0 的这个选项已去掉，备份和服务器上一样直接读取文件当前的状态。
 
 ## 1.4.0
 

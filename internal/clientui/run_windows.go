@@ -24,11 +24,9 @@ import (
 	webview2 "github.com/jchv/go-webview2"
 	"golang.org/x/sys/windows"
 
-	"timevault/internal/backup"
 	"timevault/internal/clientapp"
 	"timevault/internal/ntfsindex"
 	"timevault/internal/search"
-	"timevault/internal/vss"
 )
 
 //go:embed web/index.html
@@ -120,15 +118,8 @@ func Run(o Options) int {
 		Store: store, Version: o.Version, Computer: computer, MachineID: machine,
 		DefaultRestoreRoot: filepath.Join(home, "TimeVault Restores"),
 		OpenURL:            OpenURL,
-		Snapshot: func(ctx context.Context, root string) (backup.Snapshot, error) {
-			s, err := vss.Open(ctx, root)
-			if err != nil {
-				return nil, err
-			}
-			return s, nil
-		},
-		// The search index of the computer: the NTFS index of the server, over the monitored folders, when the person
-		// switched the search on.
+		// The search index of the computer: the NTFS index of the server, over the monitored folders, unless the person
+		// switched the search off.
 		Index: func(ctx context.Context, roots func(context.Context) ([]string, error)) search.Provider {
 			index := ntfsindex.New(ntfsindex.Config{Roots: roots, Log: log})
 			go index.Run(ctx)
@@ -520,7 +511,6 @@ func (u *ui) bind(w webview2.WebView) error {
 		"tvStopJob":        func() error { return a.StopJob() },
 		"tvSetStorage":     func(kind, path string) error { return a.SetStorage(kind, path) },
 		"tvSetRestoreRoot": func(path string) error { return a.SetRestoreRoot(path) },
-		"tvSetSnapshots":   func(on bool) error { return a.SetSnapshots(on) },
 		"tvSetSearchable":  func(on bool) error { return a.SetSearchable(on) },
 		"tvSetAutostart":   func(on bool) error { return a.SetAutostart(on) },
 		"tvSetLanguage":    func(lang string) error { return a.SetLanguage(lang) },
