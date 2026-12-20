@@ -28,22 +28,26 @@ const (
 
 // Config wires an Engine.
 type Config struct {
-	Catalog     *catalog.Store
-	Repository  *repository.Store
+	Catalog     Catalog
+	Repository  Repository
 	Logger      *slog.Logger
 	HashWorkers int
 	// Protected are folders that must never be backed up, normally the
 	// repository and the restore root.
 	Protected []string
+	// Snapshot gives a frozen view of the folder root for the time of a backup; nil reads the live file system. When it
+	// fails the backup reads the live file system and says so.
+	Snapshot func(ctx context.Context, root string) (Snapshot, error)
 }
 
 // Engine runs backups and verifications.
 type Engine struct {
-	cat         *catalog.Store
-	repo        *repository.Store
+	cat         Catalog
+	repo        Repository
 	log         *slog.Logger
 	hashWorkers int
 	protected   []string
+	snapshot    func(ctx context.Context, root string) (Snapshot, error)
 	// gate keeps backups and the deletion of repository objects apart.
 	gate gate
 	// sweepBudget is how long one sweep may run, and sweepBatch how many objects it asks the catalog for at a
@@ -67,7 +71,7 @@ func New(cfg Config) *Engine {
 	if workers < 1 {
 		workers = 4
 	}
-	return &Engine{cat: cfg.Catalog, repo: cfg.Repository, log: log, hashWorkers: workers, protected: cfg.Protected,
+	return &Engine{cat: cfg.Catalog, repo: cfg.Repository, log: log, hashWorkers: workers, protected: cfg.Protected, snapshot: cfg.Snapshot,
 		sweepBudget: defaultSweepBudget, sweepBatch: defaultSweepBatch, now: time.Now}
 }
 
@@ -149,7 +153,11 @@ func (e *Engine) Run(ctx context.Context, sourceID int64, opts RunOptions, rep R
 	if err != nil {
 		return catalog.Point{}, err
 	}
-	rep.Event("info", fmt.Sprintf("started %s recovery point #%d (live scan, no VSS snapshot)", point.Kind, point.Seq))
+	how := "live scan, no VSS snapshot"
+	if e.snapshot != nil {
+		how = "from a VSS snapshot"
+	}
+	rep.Event("info", fmt.Sprintf("started %s recovery point #%d (%s)", point.Kind, point.Seq, how))
 
 	if err := e.build(ctx, lock, src, point, prevSeq, opts, rep); err != nil {
 		if errors.Is(err, ErrUnchanged) {
@@ -187,21 +195,38 @@ func (e *Engine) build(ctx context.Context, lock *catalog.SourceLock, src catalo
 		return fmt.Errorf("backup: open source folder: %w", err)
 	}
 	defer root.Close()
+	// With a snapshot the folder is read from there; the live folder is kept for what the snapshot cannot show.
+	var live *os.Root
+	if e.snapshot != nil {
+		frozen, release, serr := e.openSnapshot(ctx, src.RootPath)
+		if serr != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			rep.Event("warn", fmt.Sprintf("no snapshot of the volume could be made (%v); the files are read as they are, and files that programs keep locked are skipped", serr))
+		} else {
+			defer release()
+			live, root = root, frozen
+		}
+	}
 
 	sc := &scan{
 		e: e, src: src, point: point, prevSeq: prevSeq, rehash: opts.Rehash,
-		root: root, excl: newExcluder(src.Excludes), rep: rep,
+		root: root, live: live, excl: newExcluder(src.Excludes), rep: rep,
 		manifest: catalog.NewManifest(), refs: map[repository.Hash]int64{},
 		rootReal: pathutil.RealOrClean(src.RootPath), protected: e.resolveProtected(),
 	}
+	if live != nil {
+		sc.stats.Consistency = catalog.ConsistencyVSS
+	}
 	rep.Phase(PhaseScanning)
-	if err := sc.dir(ctx, rootNode, ""); err != nil {
+	if err := sc.dir(ctx, rootNode, "", false); err != nil {
 		return err
 	}
 
 	rep.Phase(PhaseValidating)
 	for h, size := range sc.refs {
-		got, err := e.repo.Stat(h)
+		got, err := e.repo.Check(h)
 		if err != nil {
 			return fmt.Errorf("backup: object %s vanished before the point was committed: %w", h, err)
 		}
@@ -236,6 +261,20 @@ func (e *Engine) build(ctx context.Context, lock *catalog.SourceLock, src catalo
 	rep.Event("info", fmt.Sprintf("committed recovery point #%d: %d files, %d folders, %d added, %d modified, %d deleted, %d not captured",
 		point.Seq, sc.stats.FileCount, sc.stats.DirCount, sc.stats.AddedCount, sc.stats.ModifiedCount, sc.stats.DeletedCount, sc.stats.SkippedCount))
 	return nil
+}
+
+// openSnapshot opens the folder root in a new snapshot of its volume.
+func (e *Engine) openSnapshot(ctx context.Context, root string) (frozen *os.Root, release func(), err error) {
+	snap, err := e.snapshot(ctx, root)
+	if err != nil {
+		return nil, nil, err
+	}
+	frozen, err = os.OpenRoot(snap.Path())
+	if err != nil {
+		snap.Close()
+		return nil, nil, err
+	}
+	return frozen, func() { _ = frozen.Close(); snap.Close() }, nil
 }
 
 // discardIfUnchanged drops the point under construction when the scan found

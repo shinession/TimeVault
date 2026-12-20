@@ -23,6 +23,8 @@ type captured struct {
 	mtimeNS int64
 	attrs   uint32
 	created bool
+	// added is how many bytes the repository stored for it.
+	added int64
 	// skip is non-empty when the file could not be captured; it is the reason.
 	skip string
 	// err is a fatal error (cancellation, failing repository) that must stop the backup.
@@ -32,7 +34,8 @@ type captured struct {
 // capture streams one file into the repository. A file that changes while it
 // is being read is read again, because a copy of a half-written file would be
 // a silently corrupt backup; after a few attempts it is reported as skipped.
-func (sc *scan) capture(ctx context.Context, rel string) captured {
+func (sc *scan) capture(ctx context.Context, rel string, live bool) captured {
+	root := sc.rootOf(live)
 	var lastChange string
 	for attempt := 0; attempt < maxCaptureAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -41,7 +44,7 @@ func (sc *scan) capture(ctx context.Context, rel string) captured {
 		if sc.e.hook != nil {
 			sc.e.hook("opening", rel)
 		}
-		f, err := sc.root.Open(filepath.FromSlash(rel))
+		f, err := root.Open(filepath.FromSlash(rel))
 		if err != nil {
 			return captured{skip: skipReason("cannot open", err)}
 		}
@@ -76,7 +79,7 @@ func (sc *scan) capture(ctx context.Context, rel string) captured {
 		}
 		// The name must still lead to a plain file. A symbolic link swapped in since the
 		// folder was listed would otherwise record another file's content under this path.
-		if lst, lerr := sc.root.Lstat(filepath.FromSlash(rel)); lerr != nil || !lst.Mode().IsRegular() {
+		if lst, lerr := root.Lstat(filepath.FromSlash(rel)); lerr != nil || !lst.Mode().IsRegular() {
 			lastChange = "changed while it was being backed up"
 			continue
 		}
@@ -86,6 +89,7 @@ func (sc *scan) capture(ctx context.Context, rel string) captured {
 			mtimeNS: before.ModTime().UnixNano(),
 			attrs:   platform.FileAttributes(before),
 			created: created,
+			added:   info.Added,
 		}
 	}
 	return captured{skip: lastChange}

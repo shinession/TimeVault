@@ -14,6 +14,9 @@ const (
 	defaultSweepBudget = 2 * time.Minute
 	defaultSweepBatch  = 1000
 	maxSweepEvents     = 20
+	// keepLoosePieces is how long pieces of large files that no version needs stay: a backup that was interrupted goes on
+	// with the pieces it stored.
+	keepLoosePieces = 7 * 24 * time.Hour
 )
 
 // ErrSweepBusy is returned by SweepObjects when a backup run or another sweep is in progress.
@@ -112,6 +115,12 @@ func (e *Engine) SweepObjects(ctx context.Context, rep Reporter) (SweepStats, er
 
 	rep.Phase(PhaseSweeping)
 	err := e.sweep(ctx, rep, e.now().Add(e.sweepBudget), &st)
+	if err == nil && !st.More {
+		// The pieces of the large files that went; nothing is looked at unless one went since the last time.
+		var pieces repository.ChunkSweep
+		pieces, err = e.repo.SweepChunks(ctx, keepLoosePieces)
+		st.Bytes += pieces.Bytes
+	}
 	switch {
 	case err != nil:
 		rep.Event("warn", fmt.Sprintf("sweeping stopped early after removing %d object(s) (%d bytes): %v", st.Objects, st.Bytes, err))

@@ -143,13 +143,34 @@ type Plan struct {
 	Digest   string
 }
 
+// Catalog is what a restore needs of the catalog; *catalog.Store is one.
+type Catalog interface {
+	GetPoint(ctx context.Context, id int64) (catalog.Point, error)
+	GetSource(ctx context.Context, id int64) (catalog.Source, error)
+	ListSources(ctx context.Context) ([]catalog.SourceSummary, error)
+	ResolveAt(ctx context.Context, sourceID int64, seq int, rel string) (catalog.Entry, error)
+	WalkAt(ctx context.Context, parent int64, seq int, rel string, fn catalog.WalkFunc) error
+}
+
+// Repository is what a restore needs of the content store; *repository.Store is one.
+type Repository interface {
+	Stat(h repository.Hash) (int64, error)
+	Open(h repository.Hash) (io.ReadSeekCloser, error)
+}
+
 // Config wires a Manager.
 type Config struct {
-	Catalog    *catalog.Store
-	Repository *repository.Store
+	Catalog Catalog
+	// Repository is nil for a Manager that only plans and whose content is not within reach (see Remote).
+	Repository Repository
+	// Pool is where the results of the items are stored and listed; StoreItems replaces it for storing.
 	Pool       *pgxpool.Pool
+	StoreItems func(ctx context.Context, jobID int64, rows []StoredItem) error
 	// Root is the only folder restores may write to.
-	Root     string
+	Root string
+	// Remote is set when Root is a folder of another computer, which does the restore itself: the plan then says nothing
+	// about what is at the destination already, and this Manager never writes.
+	Remote   bool
 	TokenKey []byte
 	Logger   *slog.Logger
 	Now      func() time.Time
@@ -157,19 +178,27 @@ type Config struct {
 
 // Manager plans and performs restores.
 type Manager struct {
-	cat  *catalog.Store
-	repo *repository.Store
-	pool *pgxpool.Pool
-	root string
-	key  []byte
-	log  *slog.Logger
-	now  func() time.Time
+	cat    Catalog
+	repo   Repository
+	pool   *pgxpool.Pool
+	store  func(ctx context.Context, jobID int64, rows []StoredItem) error
+	root   string
+	remote bool
+	key    []byte
+	log    *slog.Logger
+	now    func() time.Time
 }
 
 // New creates the restore root when needed and returns a Manager. With an
 // empty Root the Manager is disabled and every operation returns ErrDisabled.
 func New(cfg Config) (*Manager, error) {
-	m := &Manager{cat: cfg.Catalog, repo: cfg.Repository, pool: cfg.Pool, key: cfg.TokenKey, log: cfg.Logger, now: cfg.Now}
+	m := &Manager{cat: cfg.Catalog, repo: cfg.Repository, pool: cfg.Pool, store: cfg.StoreItems, remote: cfg.Remote,
+		key: cfg.TokenKey, log: cfg.Logger, now: cfg.Now}
+	if m.store == nil && m.pool != nil {
+		m.store = func(ctx context.Context, jobID int64, rows []StoredItem) error {
+			return StoreItems(ctx, m.pool, jobID, rows)
+		}
+	}
 	if m.now == nil {
 		m.now = time.Now
 	}
@@ -182,6 +211,10 @@ func New(cfg Config) (*Manager, error) {
 	if strings.TrimSpace(cfg.Root) == "" {
 		return m, nil
 	}
+	if cfg.Remote {
+		m.root = cfg.Root
+		return m, nil
+	}
 	root, err := filepath.Abs(cfg.Root)
 	if err != nil {
 		return nil, fmt.Errorf("restore: resolve restore root: %w", err)
@@ -189,7 +222,7 @@ func New(cfg Config) (*Manager, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, fmt.Errorf("restore: create restore root: %w", err)
 	}
-	if cfg.Repository != nil && pathutil.Overlaps(pathutil.RealOrClean(cfg.Repository.Root()), pathutil.RealOrClean(root)) {
+	if rooted, ok := cfg.Repository.(interface{ Root() string }); ok && pathutil.Overlaps(pathutil.RealOrClean(rooted.Root()), pathutil.RealOrClean(root)) {
 		return nil, errors.New("restore: the restore root must not overlap the repository")
 	}
 	m.root = root
@@ -269,13 +302,16 @@ func (m *Manager) load(ctx context.Context, req Request) (catalog.Source, catalo
 	if err != nil {
 		return src, point, err
 	}
+	if m.remote {
+		return src, point, nil
+	}
 	sources, err := m.cat.ListSources(ctx)
 	if err != nil {
 		return src, point, err
 	}
 	// Compare where the folders really are, so a junction cannot hide an overlap.
 	realRoot := pathutil.RealOrClean(m.root)
-	if m.repo != nil && pathutil.Overlaps(pathutil.RealOrClean(m.repo.Root()), realRoot) {
+	if rooted, ok := m.repo.(interface{ Root() string }); ok && pathutil.Overlaps(pathutil.RealOrClean(rooted.Root()), realRoot) {
 		return src, point, errors.New("restore: the restore root overlaps the repository")
 	}
 	for _, s := range sources {
@@ -435,17 +471,19 @@ const (
 // the destination folder, which may not exist yet.
 func (m *Manager) walk(ctx context.Context, req Request, src catalog.Source, point catalog.Point, destDir string, fn func(Item) error) error {
 	w := &walker{m: m, req: req, destDir: destDir, objects: map[repository.Hash]string{}, used: map[string]struct{}{}}
-	if err := checkDestination(destDir); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(destDir)
-	switch {
-	case err == nil:
-		w.dest = root
-		defer root.Close()
-	case errors.Is(err, fs.ErrNotExist):
-	default:
-		return fmt.Errorf("restore: open destination: %w", err)
+	if !m.remote {
+		if err := checkDestination(destDir); err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(destDir)
+		switch {
+		case err == nil:
+			w.dest = root
+			defer root.Close()
+		case errors.Is(err, fs.ErrNotExist):
+		default:
+			return fmt.Errorf("restore: open destination: %w", err)
+		}
 	}
 
 	seenTop := map[string]struct{}{}
@@ -629,6 +667,9 @@ func (w *walker) objectProblem(it *Item) string {
 	h, err := repository.HashFromBytes(it.SHA256)
 	if err != nil {
 		return "invalid content hash in the catalog"
+	}
+	if w.m.repo == nil {
+		return "" // nobody to ask here: the computer that restores finds out
 	}
 	if cached, ok := w.objects[h]; ok {
 		return cached

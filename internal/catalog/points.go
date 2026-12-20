@@ -117,7 +117,18 @@ type SourceLock struct {
 	conn     *pgxpool.Conn
 	sourceID int64
 	once     sync.Once
+	// release is set for a lock that somebody else holds for the owner of this value (NewSourceLock); conn is nil then.
+	release func()
 }
+
+// NewSourceLock is the lock of a source that is held elsewhere: the client of a person's computer works under a lock that
+// the server holds for it. release is called once, by Unlock.
+func NewSourceLock(sourceID int64, release func()) *SourceLock {
+	return &SourceLock{sourceID: sourceID, release: release}
+}
+
+// SourceID is the source that the lock is for.
+func (l *SourceLock) SourceID() int64 { return l.sourceID }
 
 func lockName(sourceID int64) string { return "timevault-source-" + strconv.FormatInt(sourceID, 10) }
 
@@ -148,6 +159,12 @@ func (s *Store) LockSource(ctx context.Context, sourceID int64) (*SourceLock, er
 // Unlock releases the lock. It is safe to call more than once.
 func (l *SourceLock) Unlock() {
 	l.once.Do(func() {
+		if l.conn == nil {
+			if l.release != nil {
+				l.release()
+			}
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if _, err := l.conn.Exec(ctx, `SELECT pg_advisory_unlock(`+lockKey+`)`, lockName(l.sourceID)); err != nil {
@@ -243,10 +260,10 @@ func (s *Store) CommitPoint(ctx context.Context, lock *SourceLock, p Point, st S
 			state = 'committed', committed_at = now(), verification = 'validated',
 			file_count = $2, dir_count = $3, total_bytes = $4, added_count = $5, modified_count = $6,
 			deleted_count = $7, new_object_count = $8, new_object_bytes = $9, skipped_count = $10,
-			manifest_sha256 = $11
+			manifest_sha256 = $11, consistency = coalesce(nullif($13, ''), consistency)
 		 WHERE id = $1 AND source_id = $12 AND state = 'building'`,
 		p.ID, st.FileCount, st.DirCount, st.TotalBytes, st.AddedCount, st.ModifiedCount,
-		st.DeletedCount, st.NewObjectCount, st.NewObjectBytes, st.SkippedCount, manifest, lock.sourceID)
+		st.DeletedCount, st.NewObjectCount, st.NewObjectBytes, st.SkippedCount, manifest, lock.sourceID, st.Consistency)
 	if err != nil {
 		return fmt.Errorf("catalog: commit point: %w", err)
 	}

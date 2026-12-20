@@ -1,6 +1,6 @@
 // Package repository is TimeVault's content store: immutable, content-addressed
 // objects (SHA-256 of the whole file) on storage that is separate from the
-// backed-up sources.
+// backed-up sources. A large file can also be stored in pieces, see chunks.go.
 //
 // An object is first streamed into the repository's tmp directory while being
 // hashed, flushed to disk and only then renamed to its final name, so a crash
@@ -8,6 +8,7 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -75,6 +76,9 @@ func HashFromBytes(b []byte) (Hash, error) {
 type Info struct {
 	Hash Hash
 	Size int64
+	// Added is how many bytes were written for it: 0 when the content was there already, and only the new pieces of a file
+	// that is stored in pieces.
+	Added int64
 }
 
 // Health is a point-in-time status of the repository directory.
@@ -96,6 +100,8 @@ type marker struct {
 type Store struct {
 	root string
 	id   string
+	// chunked makes Put store large files in pieces.
+	chunked bool
 	// publish serializes "does the object exist? then rename" per hash prefix so that
 	// concurrent writers of identical content agree on who created the object.
 	publish [256]sync.Mutex
@@ -106,6 +112,24 @@ type Store struct {
 }
 
 var bufPool = sync.Pool{New: func() any { b := make([]byte, copyBufSize); return &b }}
+
+// headPool holds the beginnings of files: a chunked repository reads that much before it knows how to store a file.
+var headPool = sync.Pool{New: func() any { b := make([]byte, ChunkThreshold); return &b }}
+
+// Options tunes an opened repository.
+type Options struct {
+	// Chunked stores files of ChunkThreshold and more in pieces (see chunks.go).
+	Chunked bool
+}
+
+// OpenWith is Open with options.
+func OpenWith(root string, o Options) (*Store, error) {
+	s, err := Open(root)
+	if err == nil {
+		s.chunked = o.Chunked
+	}
+	return s, err
+}
 
 // Open opens the repository at root, creating and initializing it when the
 // directory is missing or empty. A non-empty directory without a repository
@@ -240,6 +264,19 @@ func newTempName() (string, error) {
 // Put stores everything read from r and returns its hash and size. created is
 // false when an identical object already existed (deduplication).
 func (s *Store) Put(ctx context.Context, r io.Reader) (info Info, created bool, err error) {
+	if s.chunked {
+		buf := headPool.Get().(*[]byte)
+		defer headPool.Put(buf)
+		head := *buf
+		n, err := io.ReadFull(&ctxReader{ctx: ctx, r: r}, head)
+		switch {
+		case err == nil:
+			return s.putChunked(ctx, head, r)
+		case !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF):
+			return info, false, fmt.Errorf("repository: write object: %w", err)
+		}
+		r = bytes.NewReader(head[:n])
+	}
 	name, err := newTempName()
 	if err != nil {
 		return info, false, err
@@ -298,6 +335,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader) (info Info, created bool, 
 	published = true
 	_ = os.Chmod(final, 0o444)
 	s.markDirty(filepath.Dir(final))
+	info.Added = n
 	return info, true, nil
 }
 
@@ -322,13 +360,9 @@ func (s *Store) Barrier() error {
 
 	// A new object folder also adds an entry to its parents.
 	targets := make(map[string]struct{}, len(pending)*2)
-	objects := filepath.Join(s.root, objectsDir)
 	for dir := range pending {
-		for d := dir; ; d = filepath.Dir(d) {
+		for d := dir; len(d) > len(s.root); d = filepath.Dir(d) {
 			targets[d] = struct{}{}
-			if d == objects || len(d) <= len(objects) {
-				break
-			}
 		}
 	}
 
@@ -350,19 +384,26 @@ func (s *Store) Barrier() error {
 }
 
 // Open returns the stored object for reading. The caller closes it.
-func (s *Store) Open(h Hash) (*os.File, error) {
+func (s *Store) Open(h Hash) (io.ReadSeekCloser, error) {
 	f, err := os.Open(s.ObjectPath(h))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s", ErrMissing, h)
+		l, err := s.ReadList(h)
+		if err != nil {
+			return nil, err
+		}
+		return newListReader(s, l), nil
 	}
-	return f, err
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // Stat returns the stored size of an object without reading it.
 func (s *Store) Stat(h Hash) (int64, error) {
 	st, err := os.Stat(s.ObjectPath(h))
 	if errors.Is(err, fs.ErrNotExist) {
-		return 0, fmt.Errorf("%w: %s", ErrMissing, h)
+		return s.listSize(h)
 	}
 	if err != nil {
 		return 0, err
@@ -398,8 +439,25 @@ func (s *Store) Verify(ctx context.Context, h Hash, size int64) error {
 // Delete removes an object from the repository. An object that is not there counts as deleted, so an
 // interrupted delete can simply be repeated. The caller must know that nothing refers to the object any
 // more and that no backup can be storing the same content at the moment (see backup.Engine.SweepObjects).
+//
+// Of a file that is stored in pieces only the list goes; its pieces, which other versions can share, stay until
+// SweepChunks finds that no list names them.
 func (s *Store) Delete(h Hash) error {
-	path := s.ObjectPath(h)
+	if err := s.remove(s.ObjectPath(h), h); err != nil {
+		return err
+	}
+	list := s.listPath(h)
+	if _, err := os.Stat(list); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	// The mark comes first: without it the pieces of a list that is gone would never be looked for.
+	if err := s.MarkChunks(); err != nil {
+		return fmt.Errorf("repository: mark the pieces of %s: %w", h, err)
+	}
+	return s.remove(list, h)
+}
+
+func (s *Store) remove(path string, h Hash) error {
 	lock := &s.publish[h[0]]
 	lock.Lock()
 	defer lock.Unlock()

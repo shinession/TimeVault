@@ -95,6 +95,9 @@ func (m *Manager) Execute(ctx context.Context, jobID int64, req Request, rep Rep
 	if rep == nil {
 		rep = NopReporter{}
 	}
+	if m.remote {
+		return res, errors.New("restore: the files of this folder are restored by its own computer")
+	}
 	req, err := m.normalize(req)
 	if err != nil {
 		return res, err
@@ -326,7 +329,7 @@ func (m *Manager) writeFile(ctx context.Context, dest *os.Root, jobID int64, it 
 type itemSink struct {
 	m        *Manager
 	jobID    int64
-	rows     [][]any
+	rows     []StoredItem
 	storedOK int
 	capped   bool
 }
@@ -343,11 +346,7 @@ func (s *itemSink) add(ctx context.Context, it Item, status string, bytes int64,
 	if it.Action == ActionRename && it.Target != "" {
 		rel = it.Target
 	}
-	var message any
-	if msg != "" {
-		message = msg
-	}
-	s.rows = append(s.rows, []any{s.jobID, rel, it.IsDir, string(it.Action), status, bytes, message})
+	s.rows = append(s.rows, StoredItem{Rel: rel, IsDir: it.IsDir, Action: string(it.Action), Status: status, Bytes: bytes, Message: msg})
 	if len(s.rows) >= flushRows {
 		return s.flush(ctx)
 	}
@@ -355,14 +354,26 @@ func (s *itemSink) add(ctx context.Context, it Item, status string, bytes int64,
 }
 
 func (s *itemSink) flush(ctx context.Context) error {
-	if len(s.rows) == 0 || s.m.pool == nil {
-		s.rows = nil
+	rows := s.rows
+	s.rows = nil
+	if len(rows) == 0 || s.m.store == nil {
 		return nil
 	}
-	_, err := s.m.pool.CopyFrom(ctx, pgx.Identifier{"restore_items"},
-		[]string{"job_id", "rel_path", "is_dir", "action", "status", "bytes", "message"}, pgx.CopyFromRows(s.rows))
-	s.rows = nil
-	if err != nil {
+	return s.m.store(ctx, s.jobID, rows)
+}
+
+// StoreItems adds per-item outcomes of a restore job to its result.
+func StoreItems(ctx context.Context, pool *pgxpool.Pool, jobID int64, items []StoredItem) error {
+	rows := make([][]any, len(items))
+	for i, it := range items {
+		var message any
+		if it.Message != "" {
+			message = it.Message
+		}
+		rows[i] = []any{jobID, it.Rel, it.IsDir, it.Action, it.Status, it.Bytes, message}
+	}
+	if _, err := pool.CopyFrom(ctx, pgx.Identifier{"restore_items"},
+		[]string{"job_id", "rel_path", "is_dir", "action", "status", "bytes", "message"}, pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("restore: store item results: %w", err)
 	}
 	return nil

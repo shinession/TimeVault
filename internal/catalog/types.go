@@ -140,6 +140,8 @@ type Stats struct {
 	NewObjectCount int64
 	NewObjectBytes int64
 	SkippedCount   int64
+	// Consistency says how the files were read (ConsistencyVSS); empty leaves what BeginPoint recorded, a live scan.
+	Consistency string
 }
 
 // NowStatus compares an entry of a historical listing with the newest point.

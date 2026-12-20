@@ -38,7 +38,7 @@ func TestPutDeduplicatesAndReadsBack(t *testing.T) {
 	if err != nil || created {
 		t.Fatalf("second Put created=%v err=%v, want dedup", created, err)
 	}
-	if first != second {
+	if first.Hash != second.Hash || first.Size != second.Size {
 		t.Fatalf("hash/size differ: %+v vs %+v", first, second)
 	}
 	want := sha256.Sum256(content)

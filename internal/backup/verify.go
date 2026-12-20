@@ -136,7 +136,7 @@ func (e *Engine) verifyPoint(ctx context.Context, p catalog.Point, deep bool, re
 			err = e.repo.Verify(ctx, h, en.Size)
 		} else {
 			var size int64
-			if size, err = e.repo.Stat(h); err == nil && size != en.Size {
+			if size, err = e.repo.Check(h); err == nil && size != en.Size {
 				err = fmt.Errorf("%w: %s has %d bytes, expected %d", repository.ErrCorrupt, h, size, en.Size)
 			}
 		}

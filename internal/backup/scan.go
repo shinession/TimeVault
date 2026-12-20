@@ -41,6 +41,8 @@ type item struct {
 	mtimeNS int64
 	attrs   uint32
 	reason  string
+	// live is set when the item is read from the live file system although there is a snapshot.
+	live bool
 }
 
 // slot pairs a listed item with its previous recorded state and what will be recorded now.
@@ -57,12 +59,14 @@ type slot struct {
 // scan is the state of one backup run. dir runs on a single goroutine; only
 // the content copies of a folder run in parallel.
 type scan struct {
-	e        *Engine
-	src      catalog.Source
-	point    catalog.Point
-	prevSeq  int
-	rehash   bool
-	root     *os.Root
+	e       *Engine
+	src     catalog.Source
+	point   catalog.Point
+	prevSeq int
+	rehash  bool
+	root    *os.Root
+	// live is the folder itself when root is its copy in a snapshot, nil otherwise.
+	live     *os.Root
 	excl     *excluder
 	rep      Reporter
 	manifest *catalog.Manifest
@@ -108,7 +112,33 @@ func (sc *scan) warn(format string, args ...any) {
 	sc.skipEvents++
 }
 
-func (sc *scan) readDir(rel string) ([]item, error) {
+func (sc *scan) rootOf(live bool) *os.Root {
+	if live && sc.live != nil {
+		return sc.live
+	}
+	return sc.root
+}
+
+// Attributes of a file that a cloud service (OneDrive) keeps elsewhere: reading it would download it.
+const cloudOnlyAttrs = 0x1000 | 0x40000 | 0x400000 // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
+
+// fromLive looks in the live file system at an item that a snapshot shows as a reparse point. The files and folders of a
+// cloud service are ordinary ones there, because its driver stands behind them, but not in a snapshot, where the driver is
+// missing. They are read live then. Anything that is a link in the live file system too stays one.
+func (sc *scan) fromLive(it *item, rel string, info os.FileInfo) os.FileInfo {
+	if sc.live == nil || info.Mode()&(os.ModeSymlink|os.ModeIrregular) == 0 {
+		return info
+	}
+	now, err := sc.live.Lstat(osRel(pathutil.JoinRel(rel, it.name)))
+	if err != nil || now.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return info
+	}
+	it.live, it.attrs = true, platform.FileAttributes(now)
+	return now
+}
+
+func (sc *scan) readDir(rel string, live bool) ([]item, error) {
+	root := sc.rootOf(live)
 	if sc.e.failReadDir != nil {
 		if err := sc.e.failReadDir(rel); err != nil {
 			return nil, err
@@ -116,7 +146,7 @@ func (sc *scan) readDir(rel string) ([]item, error) {
 	}
 	if rel != "" {
 		// The parent listing saw a plain folder; a link swapped in since then must not be followed.
-		st, err := sc.root.Lstat(osRel(rel))
+		st, err := root.Lstat(osRel(rel))
 		if err != nil {
 			return nil, err
 		}
@@ -124,7 +154,7 @@ func (sc *scan) readDir(rel string) ([]item, error) {
 			return nil, errors.New("it is no longer a plain folder")
 		}
 	}
-	d, err := sc.root.Open(osRel(rel))
+	d, err := root.Open(osRel(rel))
 	if err != nil {
 		return nil, err
 	}
@@ -159,9 +189,14 @@ func (sc *scan) readDir(rel string) ([]item, error) {
 		if err != nil {
 			continue // vanished between listing and stat
 		}
-		it := item{name: name, key: pathutil.NameKey(name), attrs: platform.FileAttributes(info)}
+		it := item{name: name, key: pathutil.NameKey(name), attrs: platform.FileAttributes(info), live: live}
+		if !live {
+			info = sc.fromLive(&it, rel, info)
+		}
 		mode := info.Mode()
 		switch {
+		case it.live && mode.IsRegular() && it.attrs&cloudOnlyAttrs != 0:
+			it.kind, it.reason = kindSpecial, "only in the cloud, not on this computer"
 		case mode&(os.ModeSymlink|os.ModeIrregular) != 0:
 			it.kind, it.reason = kindSpecial, "reparse point (junction or symlink) is not followed"
 		case tooDeep:
@@ -262,7 +297,7 @@ func (sc *scan) resolveCapture(s *slot, rel string) {
 	if r.created {
 		sc.prog.NewObjects++
 		sc.stats.NewObjectCount++
-		sc.stats.NewObjectBytes += r.size
+		sc.stats.NewObjectBytes += r.added
 	}
 	sha := r.hash[:]
 	final := catalog.Entry{Name: s.item.name, State: catalog.VersionOK, Size: r.size, MTimeNS: r.mtimeNS, Attrs: r.attrs, SHA256: append([]byte(nil), sha...)}
@@ -289,7 +324,7 @@ func (sc *scan) captureAll(ctx context.Context, rel string, slots []slot, idx []
 		go func() {
 			defer wg.Done()
 			for i := range queue {
-				slots[i].res = sc.capture(ctx, pathutil.JoinRel(rel, slots[i].item.name))
+				slots[i].res = sc.capture(ctx, pathutil.JoinRel(rel, slots[i].item.name), slots[i].item.live)
 			}
 		}()
 	}
@@ -314,13 +349,14 @@ feed:
 	return nil
 }
 
-// dir records one folder and, depth first, everything below it.
-func (sc *scan) dir(ctx context.Context, parent int64, rel string) error {
+// dir records one folder and, depth first, everything below it. live says that the folder is read from the live file
+// system although there is a snapshot.
+func (sc *scan) dir(ctx context.Context, parent int64, rel string, live bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	sc.tick(rel)
-	items, err := sc.readDir(rel)
+	items, err := sc.readDir(rel, live)
 	if err != nil {
 		if rel == "" {
 			return fmt.Errorf("read source folder: %w", err)
@@ -397,7 +433,7 @@ func (sc *scan) dir(ctx context.Context, parent int64, rel string) error {
 		sc.manifest.Add(relPath, catalog.ManifestOf(s.final))
 		sc.count(s.final)
 		if s.final.IsDir {
-			if err := sc.dir(ctx, s.final.NodeID, relPath); err != nil {
+			if err := sc.dir(ctx, s.final.NodeID, relPath, s.item.live); err != nil {
 				return err
 			}
 		}
