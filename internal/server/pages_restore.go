@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -146,13 +147,24 @@ var auditActions = []string{
 // siteAuditActions are the actions about the Site settings, which only the local administrator sees.
 var siteAuditActions = []string{audit.ActionSiteUpdate, audit.ActionSiteRestart}
 
+// windowsAuditActions are the actions about the shares, local groups and NTFS permissions of the server, which only
+// administrators see (ADR 0024).
+var windowsAuditActions = []string{
+	audit.ActionShareCreate, audit.ActionShareUpdate, audit.ActionShareDelete, audit.ActionPermissionRequest,
+	audit.ActionPermissionFinish, audit.ActionGroupCreate, audit.ActionGroupDelete, audit.ActionGroupMember,
+}
+
 // auditActionsFor lists the actions the Audit page offers to filter by: the Site settings are only mentioned to the
-// local administrator.
+// local administrator, the shares and permissions of the server to administrators.
 func auditActionsFor(sess auth.Session) []string {
-	if !sess.Can(auth.PermSite) {
-		return auditActions
+	out := append([]string{}, auditActions...)
+	if sess.Can(auth.PermManage) {
+		out = append(out, windowsAuditActions...)
 	}
-	return append(append([]string{}, auditActions...), siteAuditActions...)
+	if sess.Can(auth.PermSite) {
+		out = append(out, siteAuditActions...)
+	}
+	return out
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, sess auth.Session) {
@@ -167,7 +179,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, sess auth.S
 	actions := auditActionsFor(sess)
 	if !rc.local() {
 		// What was done to the Site settings of another server is for the local administrator of that server.
-		actions = auditActions
+		actions = slices.DeleteFunc(actions, func(a string) bool { return slices.Contains(siteAuditActions, a) })
 	}
 	for _, a := range actions {
 		if a == action {
@@ -179,7 +191,8 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, sess auth.S
 	}
 	before := intParam(r, "before")
 	const pageSize = 50
-	filter := audit.Filter{Action: action, BeforeID: before, Limit: pageSize, WithoutSite: !rc.local() || !sess.Can(auth.PermSite)}
+	filter := audit.Filter{Action: action, BeforeID: before, Limit: pageSize, WithoutSite: !rc.local() || !sess.Can(auth.PermSite),
+		WithoutWindows: !sess.Can(auth.PermManage)}
 	if !physicalAt(sess, rc) {
 		// What happened to a folder is for the people who may see the folder; events that belong to no folder
 		// (sign-ins and the like) are for every account, as they always were.

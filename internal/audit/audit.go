@@ -42,6 +42,28 @@ const (
 // account away (docs/client-plan.md).
 const ActionClientAccount = "client.account"
 
+// The shares, local groups and NTFS permissions of the server, changed on the Permissions page by an administrator (ADR
+// 0024). Their target types are TargetWinShare, TargetWinFolder and TargetWinGroup; only administrators see them.
+// ActionPermissionRequest is recorded when the change of the permissions of a folder starts, ActionPermissionFinish when
+// Windows has passed it on to everything below the folder, with how long that took.
+const (
+	ActionShareCreate       = "share.create"
+	ActionShareUpdate       = "share.update"
+	ActionShareDelete       = "share.delete"
+	ActionPermissionRequest = "permission.request"
+	ActionPermissionFinish  = "permission.finish"
+	ActionGroupCreate       = "group.create"
+	ActionGroupDelete       = "group.delete"
+	ActionGroupMember       = "group.member"
+)
+
+// Target types of the events about Windows (see ActionShareCreate).
+const (
+	TargetWinShare  = "win_share"
+	TargetWinFolder = "win_folder"
+	TargetWinGroup  = "win_group"
+)
+
 // ActorUpdater is the actor of what the service does to itself: the replacement of its program by a newer one.
 const ActorUpdater = "updater"
 
@@ -153,6 +175,10 @@ type Filter struct {
 	// WithoutSite leaves out the events about the Site settings (target type "site"), which only the local
 	// administrator may see.
 	WithoutSite bool
+	// WithoutWindows leaves out the events about the shares, local groups and NTFS permissions of the server (target types
+	// TargetWinShare, TargetWinFolder and TargetWinGroup), which only administrators may see: they name folders on the
+	// server's disk and the people who may use them.
+	WithoutWindows bool
 }
 
 // List returns events newest first.
@@ -173,7 +199,8 @@ func (l *Logger) List(ctx context.Context, f Filter) ([]Event, error) {
 		        OR COALESCE(e.source_id, j.source_id) = ANY($6::bigint[])
 		        OR (e.source_id IS NULL AND e.target_type <> 'job'))
 		   AND (NOT $7::boolean OR e.target_type <> 'site')
-		 ORDER BY e.id DESC LIMIT $4`, f.Action, f.Actor, f.BeforeID, f.Limit, f.OnlySources, f.SourceIDs, f.WithoutSite)
+		   AND (NOT $8::boolean OR e.target_type NOT IN ('win_share', 'win_folder', 'win_group'))
+		 ORDER BY e.id DESC LIMIT $4`, f.Action, f.Actor, f.BeforeID, f.Limit, f.OnlySources, f.SourceIDs, f.WithoutSite, f.WithoutWindows)
 	if err != nil {
 		return nil, fmt.Errorf("audit: list: %w", err)
 	}

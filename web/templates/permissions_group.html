@@ -1,0 +1,67 @@
+{{define "content"}}
+{{template "flash" .}}
+{{with .Data}}
+<h1 class="tv-page-title">{{template "icon" "group"}} {{.Group.Name}}</h1>
+<nav class="tv-crumbs" aria-label="{{$.T "common.breadcrumb"}}">
+  <a class="tv-crumb" href="{{url "/permissions"}}">{{template "icon" "home"}}<span>{{$.T "perm.title"}}</span></a>
+  <span class="tv-crumb-sep" aria-hidden="true">/</span>
+  <span class="tv-crumb is-current" aria-current="page">{{.Group.Name}}</span>
+</nav>
+{{if .Group.Comment}}<p class="tv-muted">{{.Group.Comment}}</p>{{end}}
+{{if .Group.Builtin}}<div class="tv-alert tv-alert-info">{{$.T "perm.builtin_hint"}}</div>{{end}}
+
+<section class="tv-card" {{$.Tour "perm.members"}}>
+  <div class="tv-card-head"><h2>{{$.T "perm.members"}}</h2></div>
+  {{if .Members}}
+  <div class="tv-table-wrap">
+    <table class="tv-table">
+      <thead><tr><th>{{$.T "perm.who"}}</th><th></th></tr></thead>
+      <tbody>
+        {{range .Members}}
+        <tr>
+          <td><strong>{{.Name}}</strong> <span class="tv-muted tv-small">{{$.T (printf "perm.kind.%s" .Kind)}}</span></td>
+          <td class="tv-actions">{{if not $.Data.Group.Builtin}}
+            <form method="post" action="{{url "/permissions/group/members/remove"}}" class="tv-inline-form">
+              {{template "csrf" $}}
+              <input type="hidden" name="name" value="{{$.Data.Group.Name}}">
+              <input type="hidden" name="sid" value="{{.SID}}">
+              <button class="tv-btn tv-btn-small" type="submit">{{$.T "perm.remove_member"}}</button>
+            </form>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<p class="tv-muted">{{$.T "perm.no_members"}}</p>{{end}}
+  {{if not .Group.Builtin}}
+  <form method="post" action="{{url "/permissions/group/members"}}" class="tv-form" {{$.Tour "perm.add_member"}}>
+    {{template "csrf" $}}
+    <input type="hidden" name="name" value="{{.Group.Name}}">
+    <div class="tv-form-grid">
+      <label class="tv-field"><span>{{$.T "perm.add_who"}}</span><input name="who" list="perm-who" required maxlength="300" autocomplete="off" placeholder="{{$.T "perm.add_who_placeholder"}}"></label>
+    </div>
+    <div class="tv-form-actions"><button class="tv-btn tv-btn-primary" type="submit">{{template "icon" "plus"}} {{$.T "perm.add_member"}}</button></div>
+  </form>
+  <p class="tv-muted tv-small">{{$.T "perm.member_hint"}}{{if .Domain}} {{$.T "perm.domain_note" .Domain}}{{end}}</p>
+  <datalist id="perm-who">{{range .Choices}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</datalist>
+  {{end}}
+</section>
+
+{{if not .Group.Builtin}}
+<section class="tv-card">
+  <details class="tv-details">
+    <summary>{{$.T "perm.remove_group"}}</summary>
+    <div class="tv-details-body">
+      <p class="tv-muted">{{$.T "perm.remove_group_hint"}}</p>
+      <form method="post" action="{{url "/permissions/group/delete"}}" class="tv-form">
+        {{template "csrf" $}}
+        <input type="hidden" name="name" value="{{.Group.Name}}">
+        <label class="tv-check tv-check-danger"><input type="checkbox" name="confirm" value="1" required> <span>{{$.T "perm.remove_group_confirm" .Group.Name}}</span></label>
+        <div class="tv-form-actions"><button class="tv-btn" type="submit">{{template "icon" "trash"}} {{$.T "perm.remove_group_button"}}</button></div>
+      </form>
+    </div>
+  </details>
+</section>
+{{end}}
+{{end}}
+{{end}}

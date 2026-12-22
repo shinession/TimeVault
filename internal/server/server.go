@@ -36,6 +36,7 @@ import (
 	"timevault/internal/search"
 	"timevault/internal/service"
 	"timevault/internal/weblog"
+	"timevault/internal/winperm"
 )
 
 const (
@@ -91,6 +92,9 @@ type Options struct {
 	// ReleaseKeys are the public keys of the releases, with which this server looks whether its program is one; nil means
 	// update.ReleaseKeys.
 	ReleaseKeys []ed25519.PublicKey
+	// Windows manages the shares, local groups and NTFS permissions of this computer on the Permissions pages, for
+	// administrators (ADR 0024). Nil: there are no such pages.
+	Windows *winperm.Manager
 }
 
 // Server serves the web UI and the JSON API.
@@ -264,6 +268,19 @@ func (s *Server) routes() {
 	m.HandleFunc("POST /api/v1/client-accounts", s.need(auth.PermManage, s.apiClientAccountSave))
 	m.HandleFunc("DELETE /api/v1/client-accounts/{id}", s.need(auth.PermManage, s.apiClientAccountRemove))
 	// The owner of a computer says who else may see a folder of it (pages_share.go).
+	// The shares, local groups and NTFS permissions of this server (ADR 0024): administrators only, this server only.
+	m.HandleFunc("GET /permissions", s.need(auth.PermManage, s.permissionsOn(s.handlePermissions)))
+	m.HandleFunc("POST /permissions/shares", s.need(auth.PermManage, s.permissionsOn(s.handleWinShareAdd)))
+	m.HandleFunc("GET /permissions/folder", s.need(auth.PermManage, s.permissionsOn(s.handlePermFolder)))
+	m.HandleFunc("POST /permissions/folder", s.need(auth.PermManage, s.permissionsOn(s.handlePermFolderSave)))
+	m.HandleFunc("POST /permissions/share", s.need(auth.PermManage, s.permissionsOn(s.handleWinShareSave)))
+	m.HandleFunc("POST /permissions/share/delete", s.need(auth.PermManage, s.permissionsOn(s.handleWinShareDelete)))
+	m.HandleFunc("GET /permissions/group", s.need(auth.PermManage, s.permissionsOn(s.handlePermGroup)))
+	m.HandleFunc("POST /permissions/groups", s.need(auth.PermManage, s.permissionsOn(s.handleGroupAdd)))
+	m.HandleFunc("POST /permissions/group/members", s.need(auth.PermManage, s.permissionsOn(s.handleMemberAdd)))
+	m.HandleFunc("POST /permissions/group/members/remove", s.need(auth.PermManage, s.permissionsOn(s.handleMemberRemove)))
+	m.HandleFunc("POST /permissions/group/delete", s.need(auth.PermManage, s.permissionsOn(s.handleGroupDelete)))
+
 	m.HandleFunc("GET /clients/share", s.need(auth.PermAccount, s.handleShare))
 	m.HandleFunc("POST /clients/share", s.need(auth.PermAccount, s.handleShareSave))
 	m.HandleFunc("PUT /api/v1/client-sources/{id}/access", s.need(auth.PermAccount, s.apiShare))
@@ -677,6 +694,31 @@ func classify(err error) (int, string) {
 		return http.StatusServiceUnavailable, "errors.peer_busy"
 	case errors.Is(err, cluster.ErrPeerUnreachable):
 		return http.StatusServiceUnavailable, "errors.peer_unreachable"
+	// The Permissions pages (ADR 0024). A refusal that only Windows can explain keeps its text.
+	case errors.Is(err, winperm.ErrNotFound):
+		return http.StatusNotFound, "errors.not_found"
+	case errors.Is(err, winperm.ErrNotAdmin):
+		return http.StatusServiceUnavailable, "errors.perm_not_admin"
+	case errors.Is(err, winperm.ErrUnsupported):
+		return http.StatusNotImplemented, "errors.perm_unsupported"
+	case errors.Is(err, winperm.ErrBuiltin):
+		return http.StatusForbidden, "errors.perm_builtin"
+	case errors.Is(err, winperm.ErrBusy):
+		return http.StatusConflict, "errors.perm_busy"
+	case errors.Is(err, winperm.ErrDraining):
+		return http.StatusServiceUnavailable, "errors.perm_draining"
+	case errors.Is(err, winperm.ErrNotEditable):
+		return http.StatusConflict, "errors.perm_not_editable"
+	case errors.Is(err, winperm.ErrChanged):
+		return http.StatusConflict, "errors.perm_changed"
+	case errors.Is(err, winperm.ErrExists):
+		return http.StatusConflict, ""
+	case errors.Is(err, winperm.ErrInvalid), errors.Is(err, winperm.ErrUnknownAccount):
+		return http.StatusBadRequest, ""
+	}
+	var refused *winperm.WindowsError
+	if errors.As(err, &refused) {
+		return http.StatusUnprocessableEntity, ""
 	}
 	var notReadable *cluster.NotReadableError
 	if errors.As(err, &notReadable) {

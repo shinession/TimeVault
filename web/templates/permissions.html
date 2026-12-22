@@ -1,0 +1,72 @@
+{{define "content"}}
+{{template "flash" .}}
+{{with .Data}}
+<h1 class="tv-page-title">{{template "icon" "lock"}} {{$.T "perm.title"}}</h1>
+<p class="tv-muted">{{$.T "perm.intro"}}</p>
+{{if .Writing}}<div class="tv-alert tv-alert-info" role="status">{{$.T "perm.writing_any" .Writing.Path .Writing.Actor ($.Time .Writing.Started)}}</div>{{end}}
+
+<section class="tv-card" {{$.Tour "perm.shares"}}>
+  <div class="tv-card-head"><h2>{{template "icon" "folder"}} {{$.T "perm.shares"}}</h2></div>
+  {{if .SharesErr}}<div class="tv-alert tv-alert-error" role="alert">{{.SharesErr}}</div>
+  {{else if .Shares}}
+  <div class="tv-table-wrap">
+    <table class="tv-table">
+      <thead><tr>
+        <th>{{$.T "perm.share"}}</th><th>{{$.T "perm.folder_on_server"}}</th><th>{{$.T "perm.remark"}}</th>
+        <th class="num">{{$.T "perm.connections"}}</th><th>{{$.T "perm.monitored"}}</th>
+      </tr></thead>
+      <tbody>
+        {{range .Shares}}
+        <tr>
+          <td><a href="{{url "/permissions/folder" "share" .Name}}"><strong>{{.Name}}</strong></a>{{if .Hidden}} <span class="tv-chip" title="{{$.T "perm.hidden_hint"}}">{{$.T "perm.hidden"}}</span>{{end}}</td>
+          <td><code>{{.Path}}</code></td>
+          <td>{{.Remark}}</td>
+          <td class="num">{{.Uses}}</td>
+          <td>{{range $i, $f := .Folders}}{{if $i}}, {{end}}{{$f.Name}}{{else}}<span class="tv-muted">-</span>{{end}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}<p class="tv-muted">{{$.T "perm.no_shares"}}</p>{{end}}
+  <h3>{{$.T "perm.add_share"}}</h3>
+  <form method="post" action="{{url "/permissions/shares"}}" class="tv-form tv-form-grid" {{$.Tour "perm.add_share"}}>
+    {{template "csrf" $}}
+    <label class="tv-field"><span>{{$.T "perm.share_name"}}</span><input name="name" required maxlength="80" autocomplete="off"></label>
+    <label class="tv-field"><span>{{$.T "perm.folder_on_server"}}</span><input name="path" required maxlength="260" placeholder="D:\Data\Team" autocomplete="off"></label>
+    <label class="tv-field"><span>{{$.T "perm.remark"}}</span><input name="remark" maxlength="256" autocomplete="off"></label>
+    <label class="tv-check"><input type="checkbox" name="create" value="1"> <span>{{$.T "perm.make_folder"}}</span></label>
+    <button class="tv-btn tv-btn-primary" type="submit">{{template "icon" "plus"}} {{$.T "perm.add_share_button"}}</button>
+  </form>
+  <p class="tv-muted tv-small">{{$.T "perm.add_share_hint" .SystemRoot}}</p>
+</section>
+
+<section class="tv-card" {{$.Tour "perm.groups"}}>
+  <div class="tv-card-head"><h2>{{template "icon" "group"}} {{$.T "perm.groups"}}</h2></div>
+  <p class="tv-muted">{{$.T "perm.groups_intro"}}{{if .Domain}} {{$.T "perm.domain_note" .Domain}}{{end}}</p>
+  {{if .GroupsErr}}<div class="tv-alert tv-alert-error" role="alert">{{.GroupsErr}}</div>
+  {{else}}
+  <div class="tv-table-wrap">
+    <table class="tv-table">
+      <thead><tr><th>{{$.T "perm.group"}}</th><th>{{$.T "perm.comment"}}</th></tr></thead>
+      <tbody>
+        {{range .Groups}}
+        <tr>
+          <td><a href="{{url "/permissions/group" "name" .Name}}"><strong>{{.Name}}</strong></a>{{if .Builtin}} <span class="tv-chip" title="{{$.T "perm.builtin_hint"}}">{{$.T "perm.builtin"}}</span>{{end}}</td>
+          <td>{{.Comment}}</td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{end}}
+  <h3>{{$.T "perm.add_group"}}</h3>
+  <form method="post" action="{{url "/permissions/groups"}}" class="tv-form tv-form-grid" {{$.Tour "perm.add_group"}}>
+    {{template "csrf" $}}
+    <label class="tv-field"><span>{{$.T "perm.group_name"}}</span><input name="name" required maxlength="256" autocomplete="off"></label>
+    <label class="tv-field"><span>{{$.T "perm.comment"}}</span><input name="comment" maxlength="256" autocomplete="off"></label>
+    <button class="tv-btn tv-btn-primary" type="submit">{{template "icon" "plus"}} {{$.T "perm.add_group_button"}}</button>
+  </form>
+</section>
+{{end}}
+{{end}}

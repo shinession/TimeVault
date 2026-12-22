@@ -62,6 +62,8 @@ type Page struct {
 	Group bool
 	// Clients says that the register of the group has the clients on people's computers (version 3).
 	Clients bool
+	// Permissions says that this server manages its shares and NTFS permissions on the Permissions pages (ADR 0024).
+	Permissions bool
 
 	loc    *Locale
 	tz     *time.Location
@@ -85,6 +87,10 @@ func (p *Page) CanManage() bool  { return p.sess.Can(auth.PermManage) }
 // ShowClients says whether the navigation offers the computers of people: to administrators, in a group whose register has
 // them.
 func (p *Page) ShowClients() bool { return p.Clients && p.sess.Can(auth.PermManage) }
+
+// ShowPermissions says whether the navigation offers the shares and permissions of this server: to administrators, on a
+// server that manages them.
+func (p *Page) ShowPermissions() bool { return p.Permissions && p.sess.Can(auth.PermManage) }
 
 // CanSite reports whether the visitor is the local administrator, who alone may open the Site settings.
 func (p *Page) CanSite() bool { return p.sess.Can(auth.PermSite) }
@@ -302,6 +308,7 @@ func (s *Server) funcs() template.FuncMap {
 		"lower":     strings.ToLower,
 		"join":      strings.Join,
 		"pair":      func(p *Page, v any) pagePair { return pagePair{Page: p, Value: v} },
+		"subpath":   subpath,
 	}
 }
 
@@ -409,6 +416,7 @@ func (s *Server) newPage(r *http.Request, sess auth.Session, titleKey, nav strin
 		Nav: nav, Lang: loc.lang, User: sess.User, Name: sess.Name, CSRF: sess.CSRF, Version: s.opts.Version, AssetVer: s.assetVer,
 		AuthDisabled: sess.AuthDisabled, RequestURI: returnURI(r), loc: loc, tz: s.opts.Location, sess: sess,
 		Notice: s.updateNotice(sess, loc), AvatarURL: s.opts.AvatarURL, avatar: s.avatarID, Group: s.opts.Group != nil, Clients: s.opts.Group != nil && s.opts.Group.Registry().ClientColumns(),
+		Permissions: s.opts.Windows != nil,
 	}
 	if p.Name == "" {
 		p.Name = p.User

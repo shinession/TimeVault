@@ -952,7 +952,7 @@ func (s *Server) apiAudit(w http.ResponseWriter, r *http.Request, sess auth.Sess
 	filter := audit.Filter{
 		Action: r.FormValue("action"), Actor: r.FormValue("actor"), BeforeID: intParam(r, "before"), Limit: intParamDefault(r, "limit", 50, 1, 500),
 		// What was done to the Site settings of another server is for the local administrator of that server.
-		WithoutSite: !rc.local() || !sess.Can(auth.PermSite),
+		WithoutSite: !rc.local() || !sess.Can(auth.PermSite), WithoutWindows: !sess.Can(auth.PermManage),
 	}
 	if !physicalAt(sess, rc) {
 		// The events of a folder are for the people who may see the folder, like on the Audit page.

@@ -52,6 +52,30 @@ type Drainer interface {
 	Running() int
 }
 
+// Drainers are several drainers as one: Drain and Resume reach each of them, Running adds them up. The service waits for
+// its jobs and for a change of the permissions of a folder that is being written (ADR 0024).
+type Drainers []Drainer
+
+func (d Drainers) Drain() {
+	for _, x := range d {
+		x.Drain()
+	}
+}
+
+func (d Drainers) Resume() {
+	for _, x := range d {
+		x.Resume()
+	}
+}
+
+func (d Drainers) Running() int {
+	n := 0
+	for _, x := range d {
+		n += x.Running()
+	}
+	return n
+}
+
 // Event is something the audit log should know about an update.
 type Event struct {
 	// Stage is staged (a new program is ready), restart (it was put in place), cancelled (the release went back to

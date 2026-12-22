@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -55,13 +56,14 @@ import (
 	"timevault/internal/ssoclient"
 	"timevault/internal/update"
 	"timevault/internal/weblog"
+	"timevault/internal/winperm"
 	"timevault/migrations"
 	"timevault/web"
 )
 
 // version is the one place the program version is written. The build command in docs/runbook.md does not
 // set it: -ldflags "-X main.version=..." would replace it, and an old copy of that command stamps an old number.
-var version = "1.5.2"
+var version = "1.5.3"
 
 func main() {
 	cmd := "serve"
@@ -599,6 +601,14 @@ func runServe(exe string, again *restart) error {
 			noteUpdateDone(ctx, log, auditLog, marker)
 		}
 	}
+	// The shares, local groups and NTFS permissions of this computer, on the Permissions pages (ADR 0024). They need the
+	// administrator rights the service runs with; without them the pages say so.
+	var windowsPerms *winperm.Manager
+	var drainer update.Drainer = runner
+	if runtime.GOOS == "windows" {
+		windowsPerms = winperm.NewManager(winperm.Native(), nil)
+		drainer = update.Drainers{runner, windowsPerms}
+	}
 	var updater *update.Updater
 	var updates server.Updater
 	if cfg.UpdateURL != "" {
@@ -607,7 +617,7 @@ func runServe(exe string, again *restart) error {
 			return err
 		}
 		if updater, err = update.New(update.Options{
-			Source: source, Drainer: runner, Current: version, ExePath: exe, Interval: cfg.UpdateInterval,
+			Source: source, Drainer: drainer, Current: version, ExePath: exe, Interval: cfg.UpdateInterval,
 			Log: log, Record: auditUpdate(auditLog),
 		}); err != nil {
 			return err
@@ -717,6 +727,7 @@ func runServe(exe string, again *restart) error {
 		Version: version, Location: time.Local, CookieSecure: cfg.CookieSecure, Deployment: cfg.Describe(),
 		SSOHost: cfg.SSOHost, SSORequireSameIP: cfg.SSORequireSameIP, TrustedProxies: cfg.TrustedProxies, BasePath: cfg.BasePath,
 		AvatarURL: cfg.AvatarURL, Update: updates, Site: site, WebLog: webSink, Group: group, Host: clientHost, ClientProgram: clientProgram,
+		Windows: windowsPerms,
 	}, log)
 	if err != nil {
 		return err

@@ -1475,3 +1475,7 @@ a.tv-row:focus-visible { outline-offset: -2px; }
   .tv-doc { grid-template-columns: minmax(0, 1fr); }
   .tv-doc-toc { position: static; max-height: none; }
 }
+
+/* The Permissions pages (ADR 0024): the folders in a folder, one per line without bullets. */
+.tv-perm-folders { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.tv-perm-folders a { display: inline-flex; align-items: center; gap: .4rem; }

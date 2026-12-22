@@ -1,0 +1,160 @@
+{{define "content"}}
+{{template "flash" .}}
+{{with .Data}}
+<h1 class="tv-page-title">{{template "icon" "lock"}} {{.Share.Name}}</h1>
+<nav class="tv-crumbs" aria-label="{{$.T "common.breadcrumb"}}">
+  <a class="tv-crumb" href="{{url "/permissions"}}">{{template "icon" "home"}}<span>{{$.T "perm.title"}}</span></a>
+  <span class="tv-crumb-sep" aria-hidden="true">/</span>
+  {{if .Root}}<span class="tv-crumb is-current" aria-current="page">{{.Share.Name}}</span>
+  {{else}}<a class="tv-crumb" href="{{url "/permissions/folder" "share" .Share.Name}}">{{.Share.Name}}</a>{{end}}
+  {{range .Crumbs}}
+  <span class="tv-crumb-sep" aria-hidden="true">/</span>
+  {{if .Last}}<span class="tv-crumb is-current" aria-current="page">{{.Name}}</span>
+  {{else}}<a class="tv-crumb" href="{{url "/permissions/folder" "share" $.Data.Share.Name "path" .Rel}}">{{.Name}}</a>{{end}}
+  {{end}}
+</nav>
+
+{{if .Writing}}
+  {{if eq .Writing.Path .Path}}<div class="tv-alert tv-alert-info" role="status">{{$.T "perm.writing_this" .Writing.Actor ($.Time .Writing.Started)}}</div>
+  {{else}}<div class="tv-alert tv-alert-info" role="status">{{$.T "perm.writing_any" .Writing.Path .Writing.Actor ($.Time .Writing.Started)}}</div>{{end}}
+{{end}}
+{{with .Last}}{{if $.Data.LastError}}<div class="tv-alert tv-alert-error" role="alert">{{$.T "perm.last_failed" .Actor ($.Time .Ended) $.Data.LastError}}</div>
+{{else}}<p class="tv-muted tv-small">{{$.T "perm.last_ok" .Actor ($.Time .Ended) $.Data.LastTook}}</p>{{end}}{{end}}
+
+{{if .Root}}
+<section class="tv-card" {{$.Tour "perm.share_card"}}>
+  <div class="tv-card-head"><h2>{{template "icon" "folder"}} {{$.T "perm.share_settings"}}</h2></div>
+  <dl class="tv-facts">
+    <div><dt>{{$.T "perm.network_path"}}</dt><dd><code>{{.NetPath}}</code>{{if .Share.Hidden}} <span class="tv-chip" title="{{$.T "perm.hidden_hint"}}">{{$.T "perm.hidden"}}</span>{{end}}</dd></div>
+    <div><dt>{{$.T "perm.folder_on_server"}}</dt><dd><code>{{.Share.Path}}</code></dd></div>
+    <div><dt>{{$.T "perm.connections"}}</dt><dd>{{.Share.Uses}}</dd></div>
+  </dl>
+  <form method="post" action="{{url "/permissions/share"}}" class="tv-form">
+    {{template "csrf" $}}
+    <input type="hidden" name="share" value="{{.Share.Name}}">
+    <input type="hidden" name="rev" value="{{.ShareRev}}">
+    <input type="hidden" name="scount" value="{{len .ShareRows}}">
+    <label class="tv-field tv-field-wide"><span>{{$.T "perm.remark"}}</span><input name="remark" maxlength="256" value="{{.Share.Remark}}" autocomplete="off"></label>
+    <h3>{{$.T "perm.share_permissions"}}</h3>
+    <p class="tv-muted tv-small">{{$.T "perm.share_permissions_hint"}}</p>
+    {{if .Share.Permissions.NoList}}<div class="tv-alert tv-alert-warn">{{$.T "perm.share_no_list"}}</div>{{end}}
+    {{if not .ShareEditable}}<div class="tv-alert tv-alert-warn">{{$.T "errors.perm_not_editable"}}</div>{{end}}
+    {{if .ShareRows}}
+    <div class="tv-table-wrap">
+      <table class="tv-table">
+        <thead><tr><th>{{$.T "perm.who"}}</th><th>{{$.T "perm.level"}}</th><th>{{$.T "perm.remove"}}</th></tr></thead>
+        <tbody>
+          {{range .ShareRows}}
+          <tr>
+            <td>{{template "perm-who" (pair $ .)}}</td>
+            <td>{{if .Deny}}{{template "perm-custom" (pair $ .)}}
+              {{else}}<select class="tv-select" name="s{{.Index}}_level" aria-label="{{$.T "perm.level"}}">
+                {{if eq .Level "custom"}}<option value="custom" selected>{{$.T "perm.keep_custom"}}</option>{{end}}
+                {{$row := .}}{{range $.Data.Levels}}<option value="{{.}}"{{if eq $row.Level .}} selected{{end}}>{{$.T (printf "perm.share_level.%s" .)}}</option>{{end}}
+              </select>{{if eq .Level "custom"}}<br><span class="tv-muted tv-small">{{template "perm-custom" (pair $ .)}}</span>{{end}}{{end}}</td>
+            <td><label class="tv-check"><input type="checkbox" name="s{{.Index}}_remove" value="1"> <span class="tv-sr-only">{{$.T "perm.remove"}}</span></label></td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{end}}
+    <div class="tv-form-grid">
+      <label class="tv-field"><span>{{$.T "perm.add_who"}}</span><input name="add_who" list="perm-who" maxlength="300" autocomplete="off" placeholder="{{$.T "perm.add_who_placeholder"}}"></label>
+      <label class="tv-field"><span>{{$.T "perm.level"}}</span><select class="tv-select" name="add_level">{{range $.Data.Levels}}<option value="{{.}}">{{$.T (printf "perm.share_level.%s" .)}}</option>{{end}}</select></label>
+    </div>
+    <div class="tv-form-actions"><button class="tv-btn tv-btn-primary" type="submit"{{if not .ShareEditable}} disabled{{end}}>{{$.T "perm.save_share"}}</button></div>
+  </form>
+  <details class="tv-details">
+    <summary>{{$.T "perm.remove_share"}}</summary>
+    <div class="tv-details-body">
+      <p class="tv-muted">{{$.T "perm.remove_share_hint"}}{{if .Folders}} {{$.T "perm.remove_share_monitored"}}{{end}}</p>
+      <form method="post" action="{{url "/permissions/share/delete"}}" class="tv-form">
+        {{template "csrf" $}}
+        <input type="hidden" name="share" value="{{.Share.Name}}">
+        <label class="tv-check tv-check-danger"><input type="checkbox" name="confirm" value="1" required> <span>{{$.T "perm.remove_share_confirm" .Share.Name .Share.Uses}}</span></label>
+        <div class="tv-form-actions"><button class="tv-btn" type="submit">{{template "icon" "trash"}} {{$.T "perm.remove_share_button"}}</button></div>
+      </form>
+    </div>
+  </details>
+</section>
+{{end}}
+
+<section class="tv-card" {{$.Tour "perm.ntfs"}}>
+  <div class="tv-card-head"><h2>{{template "icon" "lock"}} {{$.T "perm.ntfs"}}</h2></div>
+  <p class="tv-muted"><code>{{.Path}}</code></p>
+  {{if .Folders}}<p class="tv-muted tv-small">{{$.T "perm.monitored"}}: {{range $i, $f := .Folders}}{{if $i}}, {{end}}{{$f.Name}}{{end}}</p>{{end}}
+  {{if .DriveRoot}}<div class="tv-alert tv-alert-warn">{{$.T "perm.drive_root"}}</div>{{end}}
+  {{if not .Editable}}<div class="tv-alert tv-alert-warn">{{$.T "errors.perm_not_editable"}}</div>{{end}}
+  <form method="post" action="{{url "/permissions/folder"}}" class="tv-form">
+    {{template "csrf" $}}
+    <input type="hidden" name="share" value="{{.Share.Name}}">
+    <input type="hidden" name="path" value="{{.Rel}}">
+    <input type="hidden" name="rev" value="{{.Rev}}">
+    <input type="hidden" name="ecount" value="{{len .Explicit}}">
+    <h3>{{$.T "perm.own_entries"}}</h3>
+    {{if .Explicit}}
+    <div class="tv-table-wrap">
+      <table class="tv-table">
+        <thead><tr><th>{{$.T "perm.who"}}</th><th>{{$.T "perm.level"}}</th><th>{{$.T "perm.remove"}}</th></tr></thead>
+        <tbody>
+          {{range .Explicit}}
+          <tr>
+            <td>{{template "perm-who" (pair $ .)}}</td>
+            <td>{{if or .Deny .Other}}{{template "perm-custom" (pair $ .)}}
+              {{else if .Locked}}{{if eq .Level "custom"}}{{template "perm-custom" (pair $ .)}}{{else}}{{$.T (printf "perm.level.%s" .Level)}}{{end}} <span class="tv-chip tv-chip-protected" title="{{$.T "perm.locked_hint"}}">{{$.T "perm.locked"}}</span>
+              {{else}}<select class="tv-select" name="e{{.Index}}_level" aria-label="{{$.T "perm.level"}}">
+                {{if eq .Level "custom"}}<option value="custom" selected>{{$.T "perm.keep_custom"}}</option>{{end}}
+                {{$row := .}}{{range $.Data.Levels}}<option value="{{.}}"{{if eq $row.Level .}} selected{{end}}>{{$.T (printf "perm.level.%s" .)}}</option>{{end}}
+              </select>{{if eq .Level "custom"}}<br><span class="tv-muted tv-small">{{template "perm-custom" (pair $ .)}}</span>{{end}}{{end}}</td>
+            <td>{{if not .Locked}}<label class="tv-check"><input type="checkbox" name="e{{.Index}}_remove" value="1"> <span class="tv-sr-only">{{$.T "perm.remove"}}</span></label>{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}<p class="tv-muted">{{$.T "perm.no_own_entries"}}</p>{{end}}
+    <div class="tv-form-grid">
+      <label class="tv-field"><span>{{$.T "perm.add_who"}}</span><input name="add_who" list="perm-who" maxlength="300" autocomplete="off" placeholder="{{$.T "perm.add_who_placeholder"}}"></label>
+      <label class="tv-field"><span>{{$.T "perm.level"}}</span><select class="tv-select" name="add_level">{{range $.Data.Levels}}<option value="{{.}}">{{$.T (printf "perm.level.%s" .)}}</option>{{end}}</select></label>
+    </div>
+    <label class="tv-check tv-field-wide"><input type="checkbox" name="inherit" value="1"{{if not .ACL.Protected}} checked{{end}}> <span>{{$.T "perm.inherit"}}</span></label>
+    <p class="tv-muted tv-small">{{$.T "perm.inherit_hint"}}</p>
+    {{if .Inherited}}
+    <h3>{{$.T "perm.inherited_entries"}}</h3>
+    <div class="tv-table-wrap">
+      <table class="tv-table">
+        <thead><tr><th>{{$.T "perm.who"}}</th><th>{{$.T "perm.level"}}</th></tr></thead>
+        <tbody>
+          {{range .Inherited}}
+          <tr class="tv-muted">
+            <td>{{template "perm-who" (pair $ .)}}</td>
+            <td>{{if eq .Level "custom"}}{{template "perm-custom" (pair $ .)}}{{else}}{{$.T (printf "perm.level.%s" .Level)}}{{end}}</td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{end}}
+    <p class="tv-muted tv-small">{{$.T "perm.save_hint"}}</p>
+    <div class="tv-form-actions"><button class="tv-btn tv-btn-primary" type="submit"{{if or (not .Editable) .DriveRoot}} disabled{{end}}>{{$.T "perm.save_folder"}}</button></div>
+  </form>
+</section>
+
+<section class="tv-card" {{$.Tour "perm.subfolders"}}>
+  <div class="tv-card-head"><h2>{{template "icon" "folder"}} {{$.T "perm.subfolders"}}</h2></div>
+  {{if .Subfolders}}
+  <ul class="tv-perm-folders">
+    {{range .Subfolders}}<li><a href="{{url "/permissions/folder" "share" $.Data.Share.Name "path" (subpath $.Data.Rel .)}}">{{template "icon" "folder"}} {{.}}</a></li>{{end}}
+  </ul>
+  {{if .MoreFolders}}<p class="tv-muted tv-small">{{$.T "perm.more_folders" .MoreFolders}}</p>{{end}}
+  {{else}}<p class="tv-muted">{{$.T "perm.no_subfolders"}}</p>{{end}}
+</section>
+
+<datalist id="perm-who">{{range .Choices}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</datalist>
+{{end}}
+{{end}}
+
+{{define "perm-who"}}{{$p := .Page}}{{with .Value}}<strong>{{.Name}}</strong> <span class="tv-muted tv-small">{{$p.T (printf "perm.kind.%s" .Kind)}}</span>{{if .Deny}} <span class="tv-chip tv-chip-failed">{{$p.T "perm.deny"}}</span>{{end}}{{end}}{{end}}
+
+{{define "perm-custom"}}{{$p := .Page}}{{with .Value}}{{if .Other}}{{$p.T "perm.other_entry"}}{{else}}{{range $i, $r := .Rights}}{{if $i}}, {{end}}{{$p.T (printf "perm.right.%s" $r)}}{{end}}{{if .Applies}} · {{$p.T (printf "perm.applies.%s" .Applies)}}{{end}}{{end}}{{end}}{{end}}

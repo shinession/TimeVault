@@ -19,6 +19,7 @@
       <li><a href="#servers">Several servers</a></li>
       <li><a href="#settings">Settings</a></li>
       <li><a href="#status">Status</a></li>
+      <li><a href="#permissions">Shares and permissions</a></li>
       <li><a href="#faq">Problems and answers</a></li>
       <li><a href="#glossary">Glossary of labels</a></li>
       <li><a href="#administrators">For administrators</a></li>
@@ -410,6 +411,18 @@
       </ul>
     </section>
 
+    <section id="permissions" class="tv-doc-section">
+      <h2>Shares and permissions</h2>
+      <p>Administrators only, on Windows: the page <strong>Permissions</strong> in the header shows the shares, the local groups and the NTFS permissions of <em>this</em> server, read from Windows each time; a change is written to Windows at once and is in the <a href="#audit">Audit</a> log. Open TimeVault on the server you want to change.</p>
+      <ul>
+        <li><strong>Share a folder:</strong> a share name (one that ends with <code>$</code> is hidden), the folder on the server and a remark; tick <strong>Make the folder if it does not exist</strong> for a new folder. Every signed-in account of the company may then connect; who may read or change the files is set with the NTFS permissions.</li>
+        <li><strong>NTFS permissions:</strong> open a share, or a folder in it from <strong>Folders in it</strong>. Choose <strong>Read</strong>, <strong>Modify</strong> or <strong>Full control</strong> for each entry, tick <strong>Take away</strong>, or add an employee ID, a local group or <code>DOMAIN\name</code>, and press <strong>Save the permissions</strong>. An entry marked <strong>Keep as it is (special)</strong> is kept exactly as it is. SYSTEM and Administrators are <span class="tv-chip tv-chip-protected">kept</span>: they always have full control. Untick <strong>Take the permissions of the folder above</strong> to give the folder a list of its own.</li>
+        <li>Windows passes a change on to every file below the folder: for a large folder the page says that it is being written, and shows the result when you open it again. One change is written at a time.</li>
+        <li><strong>Local groups:</strong> make a group, give it a level on a folder once, and then add or take out people on the page of the group. A person gets the rights of a group when they connect to the server again (sign out and in, or disconnect the network drive). The groups of Windows itself are only shown.</li>
+        <li>If somebody changed the same permissions after you opened the page, nothing is written and the page shows what Windows has now: make your change again.</li>
+      </ul>
+    </section>
+
     <section id="faq" class="tv-doc-section">
       <h2>Problems and answers</h2>
 
@@ -544,6 +557,7 @@
       <li><a href="#servers">多台服务器</a></li>
       <li><a href="#settings">设置</a></li>
       <li><a href="#status">状态</a></li>
+      <li><a href="#permissions">共享与权限</a></li>
       <li><a href="#faq">常见问题</a></li>
       <li><a href="#glossary">标签词汇表</a></li>
       <li><a href="#administrators">给管理员</a></li>
@@ -932,6 +946,18 @@
         <li><strong>用户账号（Redis）</strong>：没有响应时为降级；浏览和本地管理员仍可使用，但其他账号无法登录。没有配置时为未启用：只有本地管理员可以登录。</li>
         <li><strong>恢复</strong>：正常；没有恢复文件夹时为未启用。<strong>任务队列</strong>：在你可以浏览的文件夹中，有多少任务正在运行和排队。</li>
         <li><strong>VSS 快照</strong>始终为未启用：TimeVault 读取的是实时磁盘。</li>
+      </ul>
+    </section>
+
+    <section id="permissions" class="tv-doc-section">
+      <h2>共享与权限</h2>
+      <p>仅限管理员，在 Windows 上：页头的<strong>权限</strong>页面显示<em>本</em>服务器的共享、本机组和 NTFS 权限，每次都从 Windows 读取；修改会立即写入 Windows，并记入<a href="#audit">审计</a>日志。要修改哪台服务器，就在那台服务器上打开 TimeVault。</p>
+      <ul>
+        <li><strong>共享文件夹：</strong>共享名（以 <code>$</code> 结尾的是隐藏共享）、服务器上的文件夹和备注；新文件夹请勾选<strong>文件夹不存在时新建</strong>。之后公司每个已登录的账号都可以连接；谁能读或改文件用 NTFS 权限设置。</li>
+        <li><strong>NTFS 权限：</strong>打开一个共享，或从<strong>其中的文件夹</strong>打开其中某个文件夹。为每个条目选择<strong>读取</strong>、<strong>修改</strong>或<strong>完全控制</strong>，勾选<strong>移除</strong>，或者添加工号、本机组或 <code>域\名称</code>，然后点<strong>保存权限</strong>。标为<strong>保持原样（特殊）</strong>的条目会原样保留。SYSTEM 和 Administrators 标为<span class="tv-chip tv-chip-protected">保留</span>：它们始终有完全控制。取消勾选<strong>继承上级文件夹的权限</strong>，文件夹就有一份自己的列表。</li>
+        <li>Windows 会把修改传到文件夹下的每个文件：大文件夹的页面会显示正在写入，再次打开时显示结果。同一时间只写入一个修改。</li>
+        <li><strong>本机组：</strong>新建组，在文件夹上给它设一次级别，以后在组的页面里加人或移出。某人要重新连接服务器（注销后重新登录，或断开网络驱动器再连）后才有组的权限。Windows 自带的组只显示。</li>
+        <li>如果你打开页面后有人改了同一份权限，就什么都不写入，页面会显示 Windows 现在的设置：请重新修改。</li>
       </ul>
     </section>
 

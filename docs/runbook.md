@@ -608,6 +608,55 @@ The program keeps its data in `%ProgramData%\TimeVault\Client` (only the system 
 
 **Problems.** The window says what went wrong in the person's language: the server cannot be reached; the account is not allowed (allow it); the computer belongs to another account; the server keeps no computers (`TIMEVAULT_CLIENT_ROOT` or the register is missing); the account has used its space. `client.log` on the computer and the host's log have the details; the jobs of the computer are on its Backups page for the owner.
 
+## Windows shares and permissions
+
+Since 1.5.3, administrators manage the shares, the local groups and the NTFS permissions of the server that TimeVault runs on, on the **Permissions** page. The decisions and what is left out are in [ADR 0024](./adr/0024-windows-shares-and-permissions.md).
+
+**What it needs.** The service runs with administrator rights (as it already does for the NTFS index). Without them the page says "Windows refused: TimeVault does not run with administrator rights" and changes nothing. Each server manages its own Windows: open TimeVault on s1 to change s1, on s3 to change s3.
+
+**Who.** The `admin` accounts of the user directory and the local administrator. Everybody else gets `403`, does not see the page in the navigation, and does not see its events in the audit log.
+
+**Windows is the record.** Nothing is kept in the database. Every page reads Windows again, so what was set in Explorer shows up too; a form that was opened before somebody else changed the same list writes nothing and says so.
+
+**Use it.**
+
+1. **Share a folder:** **Permissions** → **Share a folder**: the share name (ending with `$` hides it), the folder on the server (for example `D:\Data\Team`), a remark; tick **Make the folder if it does not exist** for a new one. The share gives Authenticated Users full control; the NTFS permissions decide the rest. A whole drive and the Windows folder are not shared from here.
+2. **NTFS permissions:** open the share. Under **NTFS permissions of this folder**, choose a level for each entry (Read, Modify, Full control), tick **Take away** for one that should go, or add an employee ID, a local group, `DOMAIN\name`, `Everyone` or `Authenticated Users` with a level, then **Save the permissions**. An entry that is none of the three levels is shown as special and kept as it is. SYSTEM and Administrators always keep full control. Untick **Take the permissions of the folder above** to give the folder a list of its own (the entries it takes are copied into it).
+3. **Folders in a share:** the list at the bottom opens each folder in it with the same editor (junctions are not listed).
+4. **Local groups:** **New local group**, then on the page of the group add members (employee ID, `DOMAIN\name`, a domain group) or take them out. Give the group a level on a folder once; later changes of people are then only member changes. The groups of Windows itself (Administrators, Users ...) are shown, not changed.
+5. **Share settings:** on the page of a shared folder: the remark, the share permissions (Read, Change, Full control; at least one entry), and **Stop sharing this folder** (the folder and its files stay).
+
+**Good to know.**
+
+- An employee ID stands for `<domain of the server>\<ID>` when the user directory knows it; the page says which domain.
+- Windows passes a change of a folder's permissions on to every file below it. For a large folder that takes minutes: the page answers after 3 seconds that it is being written, shows it while it runs, and shows the result (or Windows' reason for a failure) afterwards. One change is written at a time per server; the automatic update waits for it.
+- A person who was added to a group gets its rights when they connect to the server again (sign out and in, or disconnect and reconnect the network drive); one who was taken out keeps them until then. TimeVault does not end anybody's connection.
+- Every change is in the audit log (**Folder shared**, **Share changed**, **Share removed**, **Folder permissions change started** / **written**, **Local group made** / **deleted**, **Local group members changed**), with the lists before and after; only administrators see these events.
+
+**Test it by hand on s3 (not tested automatically).** Making and removing shares and local groups and changing members run only against the real Windows; the automatic tests use a computer in memory and the test's own temporary folders. Check them once on s3 after the update, signed in as an administrator, with a folder made for it:
+
+| Step | Do | Expect |
+|---|---|---|
+| 1 | **Share a folder**: name `TVPermTest$`, folder `D:\TVPermTest`, tick **Make the folder if it does not exist**, **Share**. | The page of `TVPermTest$` opens. In Computer Management → Shared Folders → Shares, `TVPermTest$` points to `D:\TVPermTest`; its share permissions are Authenticated Users, Full Control. |
+| 2 | On that page untick **Take the permissions of the folder above**, add your employee ID with **Modify**, **Save the permissions**. | "The permissions were written." In Explorer, Properties → Security of `D:\TVPermTest`: inheritance is off, the entries of `D:\` are there as its own, `CO\<your ID>` has Modify, SYSTEM and Administrators have Full control. |
+| 3 | **New local group** `TV_Test`, then add your employee ID on its page. | Computer Management → Local Users and Groups → Groups → `TV_Test` has `CO\<your ID>`. |
+| 4 | On the page of `TVPermTest$` add `TV_Test` with **Read**, save. | The Security tab shows `TV_Test` with Read & execute. |
+| 5 | Take yourself out of `TV_Test`; delete `TV_Test` (tick the box); **Stop sharing this folder** (tick the box); delete `D:\TVPermTest` in Explorer. | The group and the share are gone; the folder stays until you delete it. |
+| 6 | Open **Audit**. | `share.create`, `permission.request` and `permission.finish` (twice), `group.create`, `group.member` (twice), `group.delete`, `share.delete`, each by you. |
+
+**Going back to 1.5.2** removes the pages; nothing in the database changed, and what was written to Windows stays as it is.
+
+**Troubleshooting.**
+
+| Problem | Cause and fix |
+|---|---|
+| "Windows refused: TimeVault does not run with administrator rights" | The service was started without administrator rights. Start it as before with highest privileges (the scheduled task), then open the page again. |
+| "Windows knows no account or group of that name" | The name is not found on the server or in the domain. Type `DOMAIN\name`, or the employee ID of an active account. A text in brackets such as "The trust relationship ... failed" means a trusted domain could not be asked. |
+| "Somebody changed these permissions after the page was opened" | The list changed in Windows (Explorer, or another administrator) after the page was opened. The page now shows Windows' list; make the change again. |
+| "The permissions of a folder are being written" | Another change runs; wait until the page of that folder says it has finished. |
+| A change of a large folder stopped half way (the server was restarted) | The files below keep the old permissions. Open the folder and save the same change again. |
+| "These permissions hold entries that TimeVault cannot keep" | The folder has entries of a kind TimeVault does not write back (or no list at all). Change it in Explorer. |
+
 ## Operating
 
 - **Who may do what.** Anyone can browse (Explorer, Time Machine, file versions, the state of the Backups page and of backup jobs) the folders that let guests browse, without signing in; a folder that does not is not there for a visitor at all. Everything else needs an active account, and what an account may do with a folder is decided for each folder: **Browse** (also restoring, and the jobs and audit events of the folder), **Back up** (back up now, full re-read, verify, stop jobs) and **Full control** (change the folder's settings and who may do what with it); see [Folder permissions](#folder-permissions). The audit log (events of the folders the account may browse, and the sign-ins and other events that belong to no folder), the status page and the settings page are for every signed-in account. Only an `admin` account (Redis `Type` is `admin`, or the local administrator) adds monitored folders and has full control of all of them, and only an administrator sees the folders on the server's disk; everybody else sees display folders. See [ADR 0005](./adr/0005-redis-user-directory-and-open-browsing.md), [ADR 0007](./adr/0007-display-folders-and-hiding-server-paths.md), [ADR 0013](./adr/0013-per-folder-access-levels.md) and [api.md](./api.md#who-may-call-what).
@@ -1302,6 +1351,55 @@ GRANT UPDATE (version, contract, repository_id, repository_root, restore_root, r
 **更新电脑。** 主机向它的电脑提供自己的程序。主机更新后，每台版本较旧的电脑都会在几分钟内下载程序、检查发布签名，然后以新版本重新启动，http 和 https 都一样。程序必须是**带签名的发布版本**（见[制作发布](#发布与自动更新)）；否则主机的日志和电脑的窗口会说明这一点，需要你自行在电脑上安装新程序（[ADR 0023](./adr/0023-signed-releases.md)）。1.4.0 和 1.5.0 的程序不认识签名：需要手工替换一次。
 
 **问题。** 窗口会用本人的语言说明出了什么问题：无法连接服务器；账号未开通（请开通）；这台电脑属于另一个账号；服务器不保存电脑（缺少 `TIMEVAULT_CLIENT_ROOT` 或不在登记表中）；账号空间已用完。电脑上的 `client.log` 和主机的日志有详细信息；所有者可以在电脑的"备份"页面上看到它的任务。
+
+## Windows 共享与权限
+
+自 1.5.3 起，管理员在**权限**页面管理 TimeVault 所在服务器的共享、本机组和 NTFS 权限。决定以及不包括的内容见 [ADR 0024](./adr/0024-windows-shares-and-permissions.md)。
+
+**前提。** 服务以管理员权限运行（NTFS 索引本来就需要）。没有管理员权限时，页面会显示"Windows 拒绝了：TimeVault 在本服务器上没有以管理员权限运行"，并且不做任何修改。每台服务器管理它自己的 Windows：在 s1 上打开 TimeVault 改 s1，在 s3 上打开改 s3。
+
+**谁可以用。** 用户目录中的 `admin` 账号和本地管理员。其他人得到 `403`，导航中看不到这个页面，审计日志中也看不到相关事件。
+
+**以 Windows 为准。** 数据库中什么都不存。每个页面都重新读取 Windows，所以在资源管理器里设置的内容也会显示；如果打开表单后有人改了同一份列表，这个表单什么都不写入，并会提示。
+
+**使用方法。**
+
+1. **共享文件夹：** **权限** → **共享一个文件夹**：共享名（以 `$` 结尾即隐藏）、服务器上的文件夹（例如 `D:\Data\Team`）、备注；新文件夹勾选**文件夹不存在时新建**。共享给 Authenticated Users 完全控制；其余由 NTFS 权限决定。整个磁盘和 Windows 文件夹不能在这里共享。
+2. **NTFS 权限：** 打开共享。在**本文件夹的 NTFS 权限**下，为每个条目选择级别（读取、修改、完全控制），要去掉的条目勾选**移除**，或者添加工号、本机组、`域\名称`、`Everyone` 或 `Authenticated Users` 并选择级别，然后点**保存权限**。不属于这三个级别的条目显示为特殊并原样保留。SYSTEM 和 Administrators 始终保留完全控制。取消勾选**继承上级文件夹的权限**，文件夹就有一份自己的列表（继承来的条目会复制进去）。
+3. **共享里的文件夹：** 页面底部的列表可以用同样的编辑器打开其中每个文件夹（不列出目录联接）。
+4. **本机组：** **新建本机组**，然后在组的页面里添加成员（工号、`域\名称`、域组）或把成员移出。给组在文件夹上设一次级别，以后人员变动只需改成员。Windows 自带的组（Administrators、Users ……）只显示，不修改。
+5. **共享设置：** 在共享文件夹的页面上：备注、共享权限（读取、更改、完全控制；至少一个条目），以及**停止共享这个文件夹**（文件夹和其中的文件保留）。
+
+**需要知道的事。**
+
+- 用户目录认识的工号代表 `<服务器所在域>\<工号>`；页面会写明是哪个域。
+- Windows 会把文件夹权限的修改传到下面的每个文件。大文件夹需要几分钟：页面在 3 秒后回答正在写入，写入期间会显示，完成后显示结果（失败时显示 Windows 给出的原因）。每台服务器同时只写一个修改；自动更新会等它完成。
+- 被加入组的人要重新连接服务器（注销后重新登录，或断开网络驱动器后重新连接）后才有组的权限；被移出的人在那之前仍保留。TimeVault 不会断开任何人的连接。
+- 每次修改都记入审计日志（**共享了文件夹**、**修改了共享**、**移除了共享**、**开始修改文件夹权限** / **文件夹权限已写入**、**建立了本机组** / **删除了本机组**、**修改了本机组成员**），包括修改前后的列表；只有管理员能看到这些事件。
+
+**在 s3 上手动测试（没有自动测试）。** 新建和移除共享与本机组、修改成员，只能对真实的 Windows 运行；自动测试用的是内存中的模拟电脑和测试自己的临时文件夹。更新后以管理员身份登录，在 s3 上用一个专门建的文件夹检查一次：
+
+| 步骤 | 操作 | 预期结果 |
+|---|---|---|
+| 1 | **共享一个文件夹**：共享名 `TVPermTest$`，文件夹 `D:\TVPermTest`，勾选**文件夹不存在时新建**，点**共享**。 | 打开 `TVPermTest$` 的页面。在计算机管理 → 共享文件夹 → 共享中，`TVPermTest$` 指向 `D:\TVPermTest`；共享权限为 Authenticated Users 完全控制。 |
+| 2 | 在该页面取消勾选**继承上级文件夹的权限**，添加你的工号并选**修改**，点**保存权限**。 | 显示"权限已写入。"在资源管理器中 `D:\TVPermTest` 的属性 → 安全：继承已关闭，`D:\` 的条目成为它自己的条目，`CO\<你的工号>` 有修改权限，SYSTEM 和 Administrators 有完全控制。 |
+| 3 | **新建本机组** `TV_Test`，然后在它的页面添加你的工号。 | 计算机管理 → 本地用户和组 → 组 → `TV_Test` 中有 `CO\<你的工号>`。 |
+| 4 | 在 `TVPermTest$` 的页面添加 `TV_Test`，选**读取**，保存。 | 安全选项卡显示 `TV_Test` 有读取和执行权限。 |
+| 5 | 把自己移出 `TV_Test`；删除 `TV_Test`（勾选确认）；**停止共享这个文件夹**（勾选确认）；在资源管理器中删除 `D:\TVPermTest`。 | 组和共享都已不在；文件夹在你删除前一直保留。 |
+| 6 | 打开**审计**。 | `share.create`、`permission.request` 和 `permission.finish`（各两次）、`group.create`、`group.member`（两次）、`group.delete`、`share.delete`，操作人都是你。 |
+
+**回到 1.5.2** 会去掉这些页面；数据库没有任何改动，已写入 Windows 的内容保持不变。
+
+**故障排查。**
+
+| 问题 | 原因和处理 |
+|---|---|
+| "Windows 拒绝了：TimeVault 在本服务器上没有以管理员权限运行" | 服务没有以管理员权限启动。像以前一样以最高权限启动（计划任务），然后重新打开页面。 |
+| "Windows knows no account or group of that name" | 服务器和域里都找不到这个名称。请输入 `域\名称`，或在职账号的工号。括号里如果有"The trust relationship ... failed"之类的文字，说明某个受信任域无法查询。 |
+| "打开本页之后有人修改了这些权限" | 打开页面后，Windows 中的列表被修改了（资源管理器或另一位管理员）。页面现在显示的是 Windows 的列表；请重新修改。 |
+| "正在写入某个文件夹的权限" | 另一个修改正在进行；等那个文件夹的页面显示已完成再试。 |
+| 大文件夹的修改中途停止（服务器重启了） | 下面的文件保留旧权限。打开该文件夹，再保存一次同样的修改。 |
+| "这些权限中有 TimeVault 无法保留的条目" | 文件夹中有 TimeVault 不写回的条目（或完全没有列表）。请在资源管理器中修改。 |
 
 ## 运维
 

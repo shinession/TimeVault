@@ -4,6 +4,27 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.5.3
+
+Shares, local groups and NTFS permissions of the server are set in TimeVault instead of Explorer ([ADR 0024](./adr/0024-windows-shares-and-permissions.md)). It also carries 1.5.2, which was not released.
+
+### Added
+
+- **The Permissions page** (administrators, on Windows): the shares of the server (with the monitored folders in each) and its local groups, read from Windows each time. Share a folder (it lets Authenticated Users connect; the NTFS permissions decide the rest), change a share's remark and share permissions, stop sharing it.
+- **NTFS permissions of a shared folder and of every folder in it:** Read, Modify and Full control for local groups, domain groups and people (an employee ID stands for `<domain>\<ID>`); entries of another kind are kept as they are; "take the permissions of the folder above" can be switched off (the entries are copied). SYSTEM and Administrators always keep full control. A change is written in the background, one at a time; the page tells while it runs and how it ended.
+- **Local groups:** make and delete them and change their members; the groups of Windows itself are shown only.
+- **Audit:** eight new actions (`share.create`, `share.update`, `share.delete`, `permission.request`, `permission.finish`, `group.create`, `group.delete`, `group.member`) with the lists before and after; only administrators see them.
+
+### Not included
+
+- Shares of Windows itself, junctions, the top of a drive and the Windows folder; renaming shares or groups; a JSON API for these pages (see the ADR).
+
+### Upgrading
+
+- Nothing to migrate: the database does not change. TimeVault must run with administrator rights, as it does for the NTFS index; otherwise the page says so.
+- Making and removing shares and groups and changing members were not run by the automatic tests; test them once by hand on s3 ([runbook.md](./runbook.md#windows-shares-and-permissions)).
+- The update **to** 1.5.3 is made by the program that runs now: close folder windows on the folder of the program while it happens, and restart the service if it fails.
+
 ## 1.5.2
 
 An update that was downloaded and examined could stay undone: on 2026-12-20 one of two servers did not put 1.5.1 in place.
@@ -669,6 +690,27 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.5.3
+
+服务器的共享、本机组和 NTFS 权限改在 TimeVault 中设置，不必再用资源管理器（[ADR 0024](./adr/0024-windows-shares-and-permissions.md)）。本版也包含未发布的 1.5.2。
+
+### 新增
+
+- **权限页面**（管理员，在 Windows 上）：服务器的共享（以及每个共享中的监控文件夹）和本机组，每次都从 Windows 读取。共享文件夹（允许 Authenticated Users 连接；其余由 NTFS 权限决定）、修改共享的备注和共享权限、停止共享。
+- **共享文件夹及其中每个文件夹的 NTFS 权限：** 给本机组、域组和个人设置读取、修改、完全控制（工号代表 `<域>\<工号>`）；其他类型的条目原样保留；可以取消"继承上级文件夹的权限"（条目会被复制）。SYSTEM 和 Administrators 始终保留完全控制。修改在后台逐个写入；页面会显示写入中和最后的结果。
+- **本机组：** 新建、删除和修改成员；Windows 自带的组只显示。
+- **审计：** 八种新操作（`share.create`、`share.update`、`share.delete`、`permission.request`、`permission.finish`、`group.create`、`group.delete`、`group.member`），记录修改前后的列表；只有管理员能看到。
+
+### 不包括
+
+- Windows 自己的共享、目录联接、磁盘根目录和 Windows 文件夹；共享或组改名；这些页面的 JSON API（见 ADR）。
+
+### 升级
+
+- 无需迁移：数据库没有变化。TimeVault 必须以管理员权限运行（NTFS 索引本来就需要）；否则页面会说明。
+- 新建和移除共享与组、修改成员没有经过自动测试；请在 s3 上手动测试一次（[runbook.md](./runbook.md#windows-共享与权限)）。
+- 更新**到** 1.5.3 这一步由现在运行的程序完成：更新期间请关闭打开着程序所在文件夹的窗口，失败时重启服务。
 
 ## 1.5.2
 
