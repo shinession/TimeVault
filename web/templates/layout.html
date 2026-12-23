@@ -53,25 +53,6 @@
             {{end}}
           </div>
         </div>
-        {{if and (not .Bare) .SignedIn}}
-        <div class="tv-menu" data-menu {{.Tour "account"}}>
-          <button type="button" class="tv-user" data-menu-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="tv-account-menu" title="{{.Name}} ({{.User}})">{{template "avatar" (pair . .User)}}<span>{{.Name}}</span>{{template "icon" "expand"}}</button>
-          <div class="tv-menu-list tv-menu-right" id="tv-account-menu" role="menu" aria-label="{{.T "account.menu"}}" hidden>
-            <div class="tv-menu-title">{{.Name}} · {{.User}}</div>
-            <button type="button" class="tv-menu-item" role="menuitem" data-theme-toggle {{.Tour "theme"}}><span class="tv-theme-sun">{{template "icon" "moon"}}<span>{{.T "theme.to_dark"}}</span></span><span class="tv-theme-moon">{{template "icon" "sun"}}<span>{{.T "theme.to_light"}}</span></span></button>
-            <div class="tv-menu-lang" role="group" aria-label="{{.T "lang.label"}}" {{.Tour "lang"}}>
-              <a class="tv-lang-link{{if not .IsZh}} is-active{{end}}" data-no-boost lang="en" href="{{url "/lang" "set" "en" "next" .RequestURI}}">EN</a>
-              <a class="tv-lang-link{{if .IsZh}} is-active{{end}}" data-no-boost lang="zh" href="{{url "/lang" "set" "zh" "next" .RequestURI}}">中文</a>
-            </div>
-            {{if not .AuthDisabled}}
-            <form method="post" action="{{url "/logout"}}" class="tv-menu-form">
-              {{template "csrf" .}}
-              <button class="tv-menu-item" type="submit" role="menuitem">{{template "icon" "logout"}}<span>{{.T "nav.logout"}}</span></button>
-            </form>
-            {{end}}
-          </div>
-        </div>
-        {{else}}
         <button type="button" class="tv-iconbtn" data-theme-toggle title="{{.T "theme.toggle"}}" aria-label="{{.T "theme.toggle"}}" {{.Tour "theme"}}>
           <span class="tv-theme-sun">{{template "icon" "sun"}}</span><span class="tv-theme-moon">{{template "icon" "moon"}}</span>
         </button>
@@ -79,9 +60,14 @@
           <a class="tv-lang-link{{if not .IsZh}} is-active{{end}}" data-no-boost lang="en" href="{{url "/lang" "set" "en" "next" .RequestURI}}">EN</a>
           <a class="tv-lang-link{{if .IsZh}} is-active{{end}}" data-no-boost lang="zh" href="{{url "/lang" "set" "zh" "next" .RequestURI}}">中文</a>
         </div>
-        {{if not .Bare}}
+        {{if and (not .Bare) .SignedIn}}
+        <form class="tv-userbox" method="post" action="{{url "/logout"}}" {{.Tour "account"}}>
+          {{template "csrf" .}}
+          <span class="tv-user" title="{{.Name}} ({{.User}})">{{template "avatar" (pair . .User)}}<span>{{.Name}}</span></span>
+          {{if not .AuthDisabled}}<button class="tv-iconbtn" type="submit" title="{{.T "nav.logout"}}" aria-label="{{.T "nav.logout"}}">{{template "icon" "logout"}}</button>{{end}}
+        </form>
+        {{else if not .Bare}}
         <a class="tv-btn tv-btn-small tv-signin" data-no-boost href="{{url "/login" "next" .RequestURI}}" {{.Tour "signin"}}>{{template "icon" "user"}} {{.T "nav.login"}}</a>
-        {{end}}
         {{end}}
       </div>
     </div>

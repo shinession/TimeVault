@@ -4,6 +4,23 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.5.5
+
+The theme, the language and Sign out are buttons of the header again ([ADR 0026](./adr/0026-theme-language-and-sign-out-back-in-the-header.md)).
+
+### Changed
+
+- **The header:** a signed-in account has the sun/moon button, EN / 中文 and Sign out directly in the header, as before 1.5.4; the name only shows who is signed in and no longer opens a menu. The menu **Manage** and the button **Aa** stay.
+- **Large text or a narrow window:** the header gives way in steps (the name becomes the picture, the word TimeVault its mark, the tabs their icons, then the tabs get a line of their own). The steps follow the text size, so the buttons stay in the window, for example at 200 % on a 1920 screen.
+
+### Fixed
+
+- On a narrow window the header hid the picture of the account together with the name and left an empty pill; the picture stays now.
+
+### Upgrading
+
+Nothing to do.
+
 ## 1.5.4
 
 The pages use the whole screen, the header is shorter, the text can be made larger or smaller, and the details of the audit log can be read ([ADR 0025](./adr/0025-full-width-header-menus-text-size-audit-details.md)).
@@ -706,6 +723,23 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.5.5
+
+主题、语言和退出登录重新成为顶栏上的按钮（[ADR 0026](./adr/0026-theme-language-and-sign-out-back-in-the-header.md)）。
+
+### 修改
+
+- **顶栏：** 已登录的账号在顶栏上直接看到太阳/月亮按钮、EN / 中文 和退出登录，与 1.5.4 之前一样；姓名只显示当前登录的是谁，不再打开菜单。**管理**菜单和 **Aa** 按钮保留。
+- **文字较大或窗口较窄时：** 顶栏分级收缩（姓名只剩头像，TimeVault 字样只剩徽标，标签只剩图标，最后标签单独占一行）。分级跟随文字大小，所以按钮始终在窗口内，例如 1920 屏幕上的 200%。
+
+### 修复
+
+- 窗口较窄时，顶栏把账号的头像和姓名一起隐藏，只剩一个空的圆角框；现在头像会保留。
+
+### 升级
+
+无需操作。
 
 ## 1.5.4
 

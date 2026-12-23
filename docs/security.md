@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document lists the security controls that exist in TimeVault (version 1.5.4) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
+This document lists the security controls that exist in TimeVault (version 1.5.5) and the gaps that remain. It describes the implementation, not an intention; where plan.md asks for more, the gap is listed.
 
 ## Controls that exist
 
@@ -115,7 +115,7 @@ The **Permissions** pages ([ADR 0024](./adr/0024-windows-shares-and-permissions.
 
 ## 概述
 
-本文档列出 TimeVault（1.5.4 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
+本文档列出 TimeVault（1.5.5 版）中已有的安全控制和仍然存在的缺口。它描述的是实际实现，而不是意图；plan.md 要求更多的地方，都列在缺口里。
 
 ## 已有的控制
 

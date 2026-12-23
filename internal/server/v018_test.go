@@ -234,7 +234,7 @@ func TestTheNoticeIsOnlyForSignedInVisitorsWhileTheServiceWaitsToRestart(t *test
 
 var (
 	pictureMeta = `<meta name="tv-avatar" content="/api/static/hr/{id}.webp">`
-	headerChip  = regexp.MustCompile(`<button type="button" class="tv-user"[^>]*>(<span class="tv-avatar"[^>]*>)`)
+	headerChip  = regexp.MustCompile(`<span class="tv-user"[^>]*>(<span class="tv-avatar"[^>]*>)`)
 )
 
 func TestPicturesAreAskedForOnlyForAccountsThatCanHaveOne(t *testing.T) {

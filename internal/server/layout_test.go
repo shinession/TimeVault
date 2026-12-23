@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-// The header of 1.5.4 (ADR 0025): the main tabs, the menu Manage, the text size button and the menu of the account.
+// The header (ADR 0025, 0026): the main tabs, the menu Manage, the text size button, and the theme, the language and the
+// sign-out button, which are at hand and in no menu.
 func TestTheHeaderGroupsTheRarePagesInAMenu(t *testing.T) {
 	h := newHarness(t)
 	h.login()
@@ -37,20 +38,25 @@ func TestTheHeaderGroupsTheRarePagesInAMenu(t *testing.T) {
 		!strings.Contains(body, `data-textsize-value="200"`) || !strings.Contains(body, `<span>100% (default)</span>`) {
 		t.Error("the text size button or its levels are missing")
 	}
-	account := body[strings.Index(body, `id="tv-account-menu"`):]
-	for _, want := range []string{`data-theme-toggle`, `class="tv-lang-link`, `action="/logout"`} {
-		if !strings.Contains(account, want) {
-			t.Errorf("the menu of the account has no %s", want)
+	header := body[strings.Index(body, `<header class="tv-header"`):strings.Index(body, `</header>`)]
+	outside := regexp.MustCompile(`(?s)<div class="tv-menu-list.*?</div>\s*</div>`).ReplaceAllString(header, "")
+	if strings.Contains(outside, `tv-menu-item`) {
+		t.Fatal("the test did not take the menus out of the header")
+	}
+	for _, want := range []string{`class="tv-iconbtn" data-theme-toggle`, `class="tv-lang"`, `data-tour="account"`, `<span class="tv-user"`,
+		`<button class="tv-iconbtn" type="submit" title="Sign out"`} {
+		if strings.Count(outside, want) != 1 {
+			t.Errorf("the header has %d times %s outside its menus, want 1", strings.Count(outside, want), want)
 		}
 	}
-	if i := strings.Index(body, `action="/logout"`); i < strings.Index(body, `id="tv-account-menu"`) {
-		t.Error("the sign-out button is outside the menu of the account")
+	if strings.Contains(header, "tv-account-menu") || strings.Count(header, `aria-haspopup="menu"`) != 2 {
+		t.Error("the header has another menu than Manage and the text size")
 	}
 
 	// A visitor has no menu Manage and no account, but the theme, the language and the text size at hand.
 	res, visitor := h.visitor().get("/explorer")
-	if res.StatusCode != http.StatusOK || strings.Contains(visitor, "tv-manage-menu") || strings.Contains(visitor, "tv-account-menu") {
-		t.Fatal("a visitor gets the menus of an account")
+	if res.StatusCode != http.StatusOK || strings.Contains(visitor, "tv-manage-menu") || strings.Contains(visitor, `action="/logout"`) {
+		t.Fatal("a visitor gets the menu Manage or the sign-out button of an account")
 	}
 	for _, want := range []string{`data-theme-toggle`, `class="tv-lang"`, `data-textsize-value`, `tv-signin`} {
 		if !strings.Contains(visitor, want) {

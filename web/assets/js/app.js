@@ -36,7 +36,7 @@
     });
   }
 
-  /* ---------- menus of the header (Manage, text size, account) ---------- */
+  /* ---------- menus of the header (Manage, text size) ---------- */
 
   function menuList(toggle) {
     var id = toggle.getAttribute('aria-controls');

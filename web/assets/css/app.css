@@ -183,6 +183,7 @@ body.is-loading .tv-main { opacity: .55; }
 
 /* 3 - Layout: header, main, footer ----------------------------------------- */
 .tv-header {
+  container: tv-header / inline-size; /* its parts give way by its width in rem, see "The header when it gets tight" */
   position: sticky;
   top: 0;
   z-index: 40;
@@ -300,15 +301,13 @@ body.is-loading .tv-main { opacity: .55; }
 .tv-lang-link:hover { color: var(--text); }
 .tv-lang-link.is-active { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent-ink); }
 
+.tv-userbox { display: flex; align-items: center; gap: .5rem; min-width: 0; margin: 0; }
 .tv-user {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
   min-width: 0;
   max-width: 16rem;
-  border: 0;
-  color: var(--text);
-  cursor: pointer;
   min-height: 2rem;
   padding: .2rem .75rem .2rem .6rem;
   border-radius: 999px;
@@ -1301,10 +1300,11 @@ a.tv-row:focus-visible { outline-offset: -2px; }
 }
 
 /* 14 - Responsive ---------------------------------------------------------- */
-@media (max-width: 1000px) {
-  /* Icons only; the labels stay available to screen readers. */
-  .tv-nav-link > span,
-  .tv-user > span {
+/* The header when it gets tight (ADR 0026). Its widths are in rem of the page, so they follow the text size, which a media
+   query does not. First the name gives way to the picture, then the word TimeVault to its mark, then the labels of the
+   tabs to their icons; the words stay available to screen readers. Last, the tabs get a line of their own. */
+@container tv-header (width <= 70rem) {
+  .tv-user > span:not(.tv-avatar) {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -1313,7 +1313,35 @@ a.tv-row:focus-visible { outline-offset: -2px; }
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .tv-user { padding: .2rem .55rem; }
+  .tv-user { flex: none; padding: .2rem .55rem; }
+}
+@container tv-header (59.9rem < width <= 66rem) {
+  .tv-brand-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@container tv-header (width <= 59.9rem) {
+  .tv-nav-link > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+@container tv-header (width <= 44.5rem) {
+  .tv-header-inner { flex-wrap: wrap; row-gap: .25rem; }
+  .tv-tools { flex-wrap: wrap; justify-content: flex-end; }
+  .tv-nav { order: 3; flex: 1 0 100%; flex-wrap: wrap; justify-content: space-between; margin: 0; }
+  .tv-nav-link { flex: 1; justify-content: center; min-height: 2.5rem; }
 }
 
 @media (max-width: 900px) {
@@ -1336,11 +1364,8 @@ a.tv-row:focus-visible { outline-offset: -2px; }
 }
 
 @media (max-width: 640px) {
-  /* Header on two lines: brand and tools, then the navigation across the full width. */
+  /* The header is on two lines here and scrolls away with the page. */
   .tv-header { position: static; }
-  .tv-header-inner { flex-wrap: wrap; row-gap: .25rem; }
-  .tv-nav { order: 3; flex: 1 0 100%; justify-content: space-between; margin: 0; }
-  .tv-nav-link { flex: 1; justify-content: center; min-height: 2.5rem; }
 
   .tv-form-grid { grid-template-columns: minmax(0, 1fr); }
   .tv-source-form { flex: 1 1 100%; }
@@ -1482,11 +1507,10 @@ a.tv-row:focus-visible { outline-offset: -2px; }
 .tv-perm-folders { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .tv-perm-folders a { display: inline-flex; align-items: center; gap: .4rem; }
 
-/* Menus of the header (ADR 0025): Manage, the text size and the account. A button opens the list under it (app.js). */
+/* Menus of the header (ADR 0025): Manage and the text size. A button opens the list under it (app.js). */
 .tv-menu { position: relative; display: inline-flex; flex: none; min-width: 0; }
-.tv-tools > .tv-menu:last-child { flex: 0 1 auto; }
 .tv-menu-toggle { border: 0; background: transparent; }
-.tv-menu-toggle .icon:last-child, .tv-user .icon:last-child { width: 1rem; height: 1rem; margin-left: -.1rem; opacity: .7; }
+.tv-menu-toggle .icon:last-child { width: 1rem; height: 1rem; margin-left: -.1rem; opacity: .7; }
 .tv-menu-list {
   position: absolute;
   top: calc(100% + .4rem);
@@ -1526,9 +1550,6 @@ a.tv-row:focus-visible { outline-offset: -2px; }
 .tv-menu-item[role="menuitemradio"] .icon { margin-left: auto; visibility: hidden; }
 .tv-menu-item[aria-checked="true"] { background: var(--selected); color: var(--accent-ink); font-weight: 700; }
 .tv-menu-item[aria-checked="true"] .icon { visibility: visible; }
-.tv-menu-item .tv-theme-sun, .tv-menu-item .tv-theme-moon { gap: .55rem; }
-.tv-menu-lang { display: flex; gap: 2px; padding: .25rem .35rem; }
-.tv-menu-form { margin: 0; }
 .tv-aa { display: inline-flex; align-items: baseline; gap: 1px; font-weight: 700; line-height: 1; }
 .tv-aa span:first-child { font-size: .72rem; }
 .tv-aa span:last-child { font-size: 1.08rem; }
@@ -1536,6 +1557,9 @@ a.tv-row:focus-visible { outline-offset: -2px; }
 /* With large text on a small window the header scrolls away instead of covering the page. */
 @media (max-width: 1100px), (max-height: 760px) {
   :root[data-text-large] .tv-header { position: static; }
+}
+@media (max-width: 1360px) {
+  :root[data-text-size="175"] .tv-header, :root[data-text-size="200"] .tv-header { position: static; }
 }
 
 /* The audit log (ADR 0025): the details of an event on a line of their own under it, a key and its value per line. */

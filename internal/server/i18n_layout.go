@@ -1,6 +1,6 @@
 package server
 
-// The texts of the header of 1.5.4 (ADR 0025): the menu Manage, the text size button, the menu of the account, and the
+// The texts of the header of 1.5.4 (ADR 0025): the menu Manage, the text size button, and the
 // details and targets of the audit log.
 func init() {
 	for lang, texts := range map[string]map[string]string{"en": layoutEN, "zh": layoutZH} {
@@ -14,9 +14,6 @@ var layoutEN = map[string]string{
 	"nav.manage":       "Manage",
 	"textsize.label":   "Text size",
 	"textsize.default": "%d%% (default)",
-	"account.menu":     "Your account",
-	"theme.to_dark":    "Dark theme",
-	"theme.to_light":   "Light theme",
 
 	"tour.manage.title":   "Manage",
 	"tour.manage.text":    "The pages you open less often: Audit, Settings and Status, and for administrators the computers of people and the shares and permissions of the server.",
@@ -41,9 +38,6 @@ var layoutZH = map[string]string{
 	"nav.manage":       "管理",
 	"textsize.label":   "文字大小",
 	"textsize.default": "%d%%（默认）",
-	"account.menu":     "你的账号",
-	"theme.to_dark":    "深色主题",
-	"theme.to_light":   "浅色主题",
 
 	"tour.manage.title":   "管理",
 	"tour.manage.text":    "不常打开的页面：审计、设置和状态；管理员还有个人电脑以及服务器的共享与权限。",
