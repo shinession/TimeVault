@@ -23,13 +23,13 @@ var tourEN = map[string]string{
 
 	// The header and the buttons that every page has.
 	"tour.nav.title":     "Navigation",
-	"tour.nav.text":      "Move between the pages here. Explorer shows your folders as they are now, Time Machine as they were, and Backups lets you back up and follow the jobs. Signed-in accounts also see Audit and Settings. The highlighted tab is the page you are on.",
+	"tour.nav.text":      "Move between the pages here. Explorer shows your folders as they are now, Time Machine as they were, and Backups lets you back up and follow the jobs. Signed-in accounts also have the menu Manage with Audit, Settings and Status. The highlighted tab is the page you are on.",
 	"tour.theme.title":   "Light or dark",
 	"tour.theme.text":    "Switches between the light and the dark theme. Until you use it, the page follows your system setting; after that this browser remembers your choice.",
 	"tour.lang.title":    "Language",
 	"tour.lang.text":     "Switches the whole page between English and 中文. This browser remembers your choice.",
 	"tour.account.title": "Your account",
-	"tour.account.text":  "Shows who you are signed in as; the button next to your name signs you out. What you may do depends on your account and, for each monitored folder, on the access it gives you.",
+	"tour.account.text":  "Your name opens the menu of your account: the light or dark theme, the language, and signing out. What you may do depends on your account and, for each monitored folder, on the access it gives you.",
 	"tour.signin.title":  "Sign in",
 	"tour.signin.text":   "Anyone can browse the folders that allow guests. Sign in with your company account to back up, restore or change settings.",
 	"tour.fab.title":     "The round buttons",
@@ -131,7 +131,7 @@ var tourEN = map[string]string{
 	"tour.audit.filter.title": "Filter",
 	"tour.audit.filter.text":  "Show only one kind of action, such as sign-ins or backups.",
 	"tour.audit.table.title":  "The record",
-	"tour.audit.table.text":   "Who did what and when: time, user, action, target, result, how long it took, the address it came from and details. Records cannot be changed or deleted. You see the events of the folders you may browse and the events that belong to no folder, such as sign-ins.",
+	"tour.audit.table.text":   "Who did what and when: time, user, action, target, result, how long it took and the address it came from; the details are on a line of their own under the event, and a long one opens with a click. Records cannot be changed or deleted. You see the events of the folders you may browse and the events that belong to no folder, such as sign-ins.",
 	"tour.audit.more.title":   "Load more",
 	"tour.audit.more.text":    "Shows older events.",
 
@@ -174,13 +174,13 @@ var tourZH = map[string]string{
 
 	// The header and the buttons that every page has.
 	"tour.nav.title":     "导航",
-	"tour.nav.text":      "在这里切换页面。“文件浏览”显示文件夹现在的样子，“时间机器”显示它过去的样子，“备份”用来备份并查看任务。已登录的账号还会看到“审计”和“设置”。高亮的标签就是你当前所在的页面。",
+	"tour.nav.text":      "在这里切换页面。“文件浏览”显示文件夹现在的样子，“时间机器”显示它过去的样子，“备份”用来备份并查看任务。已登录的账号还有“管理”菜单，里面是“审计”“设置”和“状态”。高亮的标签就是你当前所在的页面。",
 	"tour.theme.title":   "浅色或深色",
 	"tour.theme.text":    "在浅色和深色主题之间切换。在你使用它之前，页面跟随系统设置；之后这个浏览器会记住你的选择。",
 	"tour.lang.title":    "语言",
 	"tour.lang.text":     "把整个页面在 English 和 中文 之间切换。这个浏览器会记住你的选择。",
 	"tour.account.title": "你的账号",
-	"tour.account.text":  "显示你以谁的身份登录；名字旁边的按钮用来退出登录。你能做什么，取决于你的账号，以及每个监控文件夹给你的权限。",
+	"tour.account.text":  "点你的名字打开账号菜单：浅色或深色主题、语言，以及退出登录。你能做什么，取决于你的账号，以及每个监控文件夹给你的权限。",
 	"tour.signin.title":  "登录",
 	"tour.signin.text":   "任何人都可以浏览允许访客查看的文件夹。使用公司账号登录后，才能备份、恢复或修改设置。",
 	"tour.fab.title":     "右下角的圆形按钮",
@@ -282,7 +282,7 @@ var tourZH = map[string]string{
 	"tour.audit.filter.title": "筛选",
 	"tour.audit.filter.text":  "只显示某一种操作，例如登录或备份。",
 	"tour.audit.table.title":  "记录",
-	"tour.audit.table.text":   "谁在什么时候做了什么：时间、用户、操作、对象、结果、耗时、来源地址和详情。记录不能被修改或删除。你能看到自己有权浏览的文件夹的事件，以及不属于任何文件夹的事件，例如登录。",
+	"tour.audit.table.text":   "谁在什么时候做了什么：时间、用户、操作、对象、结果、耗时和来源地址；详情单独显示在事件下面一行，较长的点一下展开。记录不能被修改或删除。你能看到自己有权浏览的文件夹的事件，以及不属于任何文件夹的事件，例如登录。",
 	"tour.audit.more.title":   "加载更多",
 	"tour.audit.more.text":    "显示更早的事件。",
 

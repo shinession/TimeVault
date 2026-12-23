@@ -233,7 +233,7 @@ func TestOnlyAdministratorsSeeTheFoldersOfTheServer(t *testing.T) {
 		"/settings":                 {testHost, testRestoreUNC, testSourceUNC, "% free"},
 		"/status":                   {"% free"},
 		// The audit page shows the details as JSON, which doubles every backslash.
-		"/audit": {strings.ReplaceAll(testRestoreUNC+`\by-alice`, `\`, `\\`)},
+		"/audit": {testRestoreUNC + `\by-alice`}, // the details are lines of text since 1.5.4
 	} {
 		res, body := alice.get(page)
 		if res.StatusCode != http.StatusOK {

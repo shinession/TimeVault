@@ -271,16 +271,17 @@ func TestGroupPagesShowTheHistoryOfTheOtherServers(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("audit of beta = %d", res.StatusCode)
 	}
-	// The details of an event are shown as JSON, in which a backslash is written twice.
+	// The details of an event are shown as lines of text since 1.5.4; the JSON form, in which a backslash is written
+	// twice, must not show a real folder either.
 	asJSON := func(s string) string { return strings.ReplaceAll(s, `\`, `\\`) }
-	mustContain(t, "audit of beta", body, asJSON(`\\beta\files`), asJSON(`\\beta\secret`))
+	mustContain(t, "audit of beta", body, `\\beta\files`, `\\beta\secret`)
 	mustNotContain(t, "audit of beta", body, g.beta.SrcDir, asJSON(g.beta.SrcDir), g.betaSecretRoot, asJSON(g.betaSecretRoot))
 	other := g.visitor()
 	other.loginAs(otherID)
 	_, body = other.get(g.betaPath("/audit"))
-	mustContain(t, "audit of beta for an account with no grant on the secret folder", body, asJSON(`\\beta\files`))
+	mustContain(t, "audit of beta for an account with no grant on the secret folder", body, `\\beta\files`)
 	mustNotContain(t, "audit of beta for an account with no grant on the secret folder", body,
-		asJSON(`\\beta\secret`), g.betaSecretRoot, asJSON(g.betaSecretRoot), asJSON(g.beta.SrcDir))
+		`\\beta\secret`, asJSON(`\\beta\secret`), g.betaSecretRoot, asJSON(g.betaSecretRoot), g.beta.SrcDir, asJSON(g.beta.SrcDir))
 }
 
 func TestGroupPagesKeepToThePermissionsOfTheOtherServer(t *testing.T) {

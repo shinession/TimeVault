@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="csrf-token" content="{{.CSRF}}">
   <meta name="tv-base" content="{{basePath}}">
+  <meta name="tv-text-sizes" content="{{.TextSizeList}}">
   {{if .AvatarURL}}<meta name="tv-avatar" content="{{.AvatarURL}}">{{end}}
   <title>{{if .Title}}{{.Title}} · {{end}}TimeVault</title>
   <link rel="icon" type="image/svg+xml" href="{{url "/static/img/logo.svg"}}">
@@ -27,15 +28,50 @@
         <a class="tv-nav-link{{if eq .Nav "history"}} is-active{{end}}" data-nav="history" href="{{url "/history"}}">{{template "icon" "history"}}<span>{{.T "nav.history"}}</span></a>
         <a class="tv-nav-link{{if eq .Nav "backups"}} is-active{{end}}" data-nav="backups" href="{{url "/backups"}}">{{template "icon" "backup"}}<span>{{.T "nav.backups"}}</span></a>
         {{if .Group}}<a class="tv-nav-link{{if eq .Nav "servers"}} is-active{{end}}" data-nav="servers" href="{{url "/servers"}}">{{template "icon" "servers"}}<span>{{.T "nav.servers"}}</span></a>{{end}}
-        {{if .ShowClients}}<a class="tv-nav-link{{if eq .Nav "clients"}} is-active{{end}}" data-nav="clients" href="{{url "/clients"}}">{{template "icon" "user"}}<span>{{.T "nav.clients"}}</span></a>{{end}}
-        {{if .ShowPermissions}}<a class="tv-nav-link{{if eq .Nav "permissions"}} is-active{{end}}" data-nav="permissions" href="{{url "/permissions"}}">{{template "icon" "lock"}}<span>{{.T "nav.permissions"}}</span></a>{{end}}
         {{if .CanAudit}}
-        <a class="tv-nav-link{{if eq .Nav "audit"}} is-active{{end}}" data-nav="audit" href="{{url "/audit"}}">{{template "icon" "audit"}}<span>{{.T "nav.audit"}}</span></a>
-        <a class="tv-nav-link{{if eq .Nav "settings"}} is-active{{end}}" data-nav="settings" href="{{url "/settings"}}">{{template "icon" "settings"}}<span>{{.T "nav.settings"}}</span></a>
+        <div class="tv-menu" data-menu {{.Tour "manage"}}>
+          <button type="button" class="tv-nav-link tv-menu-toggle{{if .InManage}} is-active{{end}}" data-menu-toggle data-nav-group aria-haspopup="menu" aria-expanded="false" aria-controls="tv-manage-menu">{{template "icon" "apps"}}<span>{{.T "nav.manage"}}</span>{{template "icon" "expand"}}</button>
+          <div class="tv-menu-list" id="tv-manage-menu" role="menu" aria-label="{{.T "nav.manage"}}" hidden>
+            <a class="tv-menu-item{{if eq .Nav "audit"}} is-active{{end}}" role="menuitem" data-nav="audit" href="{{url "/audit"}}">{{template "icon" "audit"}}<span>{{.T "nav.audit"}}</span></a>
+            <a class="tv-menu-item{{if eq .Nav "settings"}} is-active{{end}}" role="menuitem" data-nav="settings" href="{{url "/settings"}}">{{template "icon" "settings"}}<span>{{.T "nav.settings"}}</span></a>
+            <a class="tv-menu-item{{if eq .Nav "status"}} is-active{{end}}" role="menuitem" data-nav="status" href="{{url "/status"}}">{{template "icon" "check"}}<span>{{.T "nav.status"}}</span></a>
+            {{if .ShowClients}}<a class="tv-menu-item{{if eq .Nav "clients"}} is-active{{end}}" role="menuitem" data-nav="clients" href="{{url "/clients"}}">{{template "icon" "user"}}<span>{{.T "nav.clients"}}</span></a>{{end}}
+            {{if .ShowPermissions}}<a class="tv-menu-item{{if eq .Nav "permissions"}} is-active{{end}}" role="menuitem" data-nav="permissions" href="{{url "/permissions"}}">{{template "icon" "lock"}}<span>{{.T "nav.permissions"}}</span></a>{{end}}
+          </div>
+        </div>
         {{end}}
       </nav>
       {{end}}
       <div class="tv-tools">
+        <div class="tv-menu" data-menu {{.Tour "textsize"}}>
+          <button type="button" class="tv-iconbtn" data-menu-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="tv-textsize-menu" title="{{.T "textsize.label"}}" aria-label="{{.T "textsize.label"}}">
+            <span class="tv-aa" aria-hidden="true"><span>A</span><span>A</span></span>
+          </button>
+          <div class="tv-menu-list tv-menu-right" id="tv-textsize-menu" role="menu" aria-label="{{.T "textsize.label"}}" hidden>
+            <div class="tv-menu-title" aria-hidden="true">{{.T "textsize.label"}}</div>
+            {{range .TextSizes}}<button type="button" class="tv-menu-item" role="menuitemradio" aria-checked="false" data-textsize-value="{{.}}"><span>{{if eq . 100}}{{$.T "textsize.default" .}}{{else}}{{.}}%{{end}}</span>{{template "icon" "check"}}</button>
+            {{end}}
+          </div>
+        </div>
+        {{if and (not .Bare) .SignedIn}}
+        <div class="tv-menu" data-menu {{.Tour "account"}}>
+          <button type="button" class="tv-user" data-menu-toggle aria-haspopup="menu" aria-expanded="false" aria-controls="tv-account-menu" title="{{.Name}} ({{.User}})">{{template "avatar" (pair . .User)}}<span>{{.Name}}</span>{{template "icon" "expand"}}</button>
+          <div class="tv-menu-list tv-menu-right" id="tv-account-menu" role="menu" aria-label="{{.T "account.menu"}}" hidden>
+            <div class="tv-menu-title">{{.Name}} · {{.User}}</div>
+            <button type="button" class="tv-menu-item" role="menuitem" data-theme-toggle {{.Tour "theme"}}><span class="tv-theme-sun">{{template "icon" "moon"}}<span>{{.T "theme.to_dark"}}</span></span><span class="tv-theme-moon">{{template "icon" "sun"}}<span>{{.T "theme.to_light"}}</span></span></button>
+            <div class="tv-menu-lang" role="group" aria-label="{{.T "lang.label"}}" {{.Tour "lang"}}>
+              <a class="tv-lang-link{{if not .IsZh}} is-active{{end}}" data-no-boost lang="en" href="{{url "/lang" "set" "en" "next" .RequestURI}}">EN</a>
+              <a class="tv-lang-link{{if .IsZh}} is-active{{end}}" data-no-boost lang="zh" href="{{url "/lang" "set" "zh" "next" .RequestURI}}">中文</a>
+            </div>
+            {{if not .AuthDisabled}}
+            <form method="post" action="{{url "/logout"}}" class="tv-menu-form">
+              {{template "csrf" .}}
+              <button class="tv-menu-item" type="submit" role="menuitem">{{template "icon" "logout"}}<span>{{.T "nav.logout"}}</span></button>
+            </form>
+            {{end}}
+          </div>
+        </div>
+        {{else}}
         <button type="button" class="tv-iconbtn" data-theme-toggle title="{{.T "theme.toggle"}}" aria-label="{{.T "theme.toggle"}}" {{.Tour "theme"}}>
           <span class="tv-theme-sun">{{template "icon" "sun"}}</span><span class="tv-theme-moon">{{template "icon" "moon"}}</span>
         </button>
@@ -43,14 +79,9 @@
           <a class="tv-lang-link{{if not .IsZh}} is-active{{end}}" data-no-boost lang="en" href="{{url "/lang" "set" "en" "next" .RequestURI}}">EN</a>
           <a class="tv-lang-link{{if .IsZh}} is-active{{end}}" data-no-boost lang="zh" href="{{url "/lang" "set" "zh" "next" .RequestURI}}">中文</a>
         </div>
-        {{if and (not .Bare) .SignedIn}}
-        <form class="tv-userbox" method="post" action="{{url "/logout"}}" {{.Tour "account"}}>
-          {{template "csrf" .}}
-          <span class="tv-user" title="{{.Name}} ({{.User}})">{{template "avatar" (pair . .User)}}<span>{{.Name}}</span></span>
-          {{if not .AuthDisabled}}<button class="tv-iconbtn" type="submit" title="{{.T "nav.logout"}}" aria-label="{{.T "nav.logout"}}">{{template "icon" "logout"}}</button>{{end}}
-        </form>
-        {{else if not .Bare}}
+        {{if not .Bare}}
         <a class="tv-btn tv-btn-small tv-signin" data-no-boost href="{{url "/login" "next" .RequestURI}}" {{.Tour "signin"}}>{{template "icon" "user"}} {{.T "nav.login"}}</a>
+        {{end}}
         {{end}}
       </div>
     </div>

@@ -25,7 +25,8 @@ func TestEveryPageHasItsGuideAndTheRoundButtons(t *testing.T) {
 
 	always := []string{
 		`data-tour-start`, `data-fab-docs`, `href="/help" target="_blank" rel="noopener"`,
-		`data-tour="fab"`, `data-tour="nav"`, `data-tour="theme"`, `data-tour="lang"`, `data-tour="account"`,
+		`data-tour="fab"`, `data-tour="nav"`, `data-tour="theme"`, `data-tour="lang"`, `data-tour="account"`, `data-tour="textsize"`,
+		`data-tour="manage"`,
 	}
 	pages := []struct {
 		path  string
@@ -64,7 +65,7 @@ func TestEveryPageHasItsGuideAndTheRoundButtons(t *testing.T) {
 func TestAVisitorGetsTheGuideButNotTheAccountStep(t *testing.T) {
 	h := newHarness(t)
 	_, body := h.visitor().get("/explorer")
-	for _, want := range []string{`data-tour-start`, `data-tour="signin"`, `data-tour="nav"`, `data-tour="fab"`} {
+	for _, want := range []string{`data-tour-start`, `data-tour="signin"`, `data-tour="nav"`, `data-tour="fab"`, `data-tour="textsize"`, `data-tour="theme"`, `data-tour="lang"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page of a visitor has no %s", want)
 		}

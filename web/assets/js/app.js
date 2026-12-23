@@ -25,9 +25,52 @@
 
   /* ---------- navigation without full reloads ---------- */
 
+  // setNav marks the tab of the page: a link of the navigation, or an entry of the menu Manage together with its button.
   function setNav(name) {
-    document.querySelectorAll('.tv-nav-link').forEach(function (a) {
+    document.querySelectorAll('[data-nav]').forEach(function (a) {
       a.classList.toggle('is-active', a.getAttribute('data-nav') === name);
+    });
+    document.querySelectorAll('[data-nav-group]').forEach(function (button) {
+      var menu = button.closest('[data-menu]');
+      button.classList.toggle('is-active', !!(name && menu && menu.querySelector('[data-nav="' + name + '"]')));
+    });
+  }
+
+  /* ---------- menus of the header (Manage, text size, account) ---------- */
+
+  function menuList(toggle) {
+    var id = toggle.getAttribute('aria-controls');
+    return id ? document.getElementById(id) : null;
+  }
+
+  function closeMenus(except) {
+    document.querySelectorAll('[data-menu-toggle][aria-expanded="true"]').forEach(function (toggle) {
+      if (toggle === except) { return; }
+      toggle.setAttribute('aria-expanded', 'false');
+      var list = menuList(toggle);
+      if (list) { list.hidden = true; }
+    });
+  }
+
+  function toggleMenu(toggle) {
+    var list = menuList(toggle);
+    if (!list) { return; }
+    var open = toggle.getAttribute('aria-expanded') !== 'true';
+    closeMenus(toggle);
+    toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    list.hidden = !open;
+    if (open) {
+      markTextSize();
+      var first = list.querySelector('[aria-checked="true"], a, button');
+      if (first) { first.focus(); }
+    }
+  }
+
+  // markTextSize ticks the level of the text size that the page has now.
+  function markTextSize() {
+    var now = window.tvText ? String(window.tvText.current()) : '100';
+    document.querySelectorAll('[data-textsize-value]').forEach(function (item) {
+      item.setAttribute('aria-checked', item.getAttribute('data-textsize-value') === now ? 'true' : 'false');
     });
   }
 
@@ -44,6 +87,7 @@
   }
 
   function swap(html, res, push) {
+    closeMenus(null);
     content.innerHTML = html;
     var title = res.headers.get('X-TV-Title');
     document.title = (title ? decodeURIComponent(title) + ' \u00b7 ' : '') + 'TimeVault';
@@ -514,6 +558,15 @@
   document.addEventListener('click', function (e) {
     var t = e.target;
     if (!t || !t.closest) { return; }
+    var toggle = t.closest('[data-menu-toggle]');
+    if (toggle) { toggleMenu(toggle); return; }
+    var size = t.closest('[data-textsize-value]');
+    if (size) {
+      if (window.tvText) { window.tvText.set(size.getAttribute('data-textsize-value')); }
+      markTextSize();
+      return;
+    }
+    if (!t.closest('[data-menu]')) { closeMenus(null); }
     if (t.closest('[data-theme-toggle]')) { toggleTheme(); return; }
     var sso = t.closest('[data-sso-login]');
     if (sso) { e.preventDefault(); startSso(sso); return; }
@@ -546,6 +599,10 @@
   window.addEventListener('popstate', function () { navigate(window.location.href, false); });
 
   document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      var open = document.querySelector('[data-menu-toggle][aria-expanded="true"]');
+      if (open) { closeMenus(null); open.focus(); return; }
+    }
     if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) { return; }
     var tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') { return; }
@@ -553,6 +610,12 @@
     if (box) { e.preventDefault(); box.focus(); box.select(); }
   });
 
+  // A menu entry that leads to a page closes its menu (the page is swapped in without a reload).
+  document.addEventListener('focusin', function (e) {
+    if (e.target && e.target.closest && !e.target.closest('[data-menu]')) { closeMenus(null); }
+  });
+
+  markTextSize();
   init(content);
   initAvatars(document.querySelector('.tv-header') || content);
   initFab();

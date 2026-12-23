@@ -4,6 +4,22 @@
 
 What changed in each version of TimeVault, and what to do when upgrading. The newest comes first.
 
+## 1.5.4
+
+The pages use the whole screen, the header is shorter, the text can be made larger or smaller, and the details of the audit log can be read ([ADR 0025](./adr/0025-full-width-header-menus-text-size-audit-details.md)).
+
+### Changed
+
+- **The whole width of the window:** tables and lists grow with the screen (1920 and 4K); forms, number fields and running text keep a width that reads well, and the user guide stays in the middle.
+- **The header:** Explorer, Time Machine, Backups and Servers stay tabs; Audit, Settings and Status (and for administrators Computers and Permissions) are in the menu **Manage**; the theme, the language and Sign out are in the menu that opens with your name. Visitors keep the theme, the language and Sign in in the header.
+- **Text size:** the button **Aa** makes all text 50 % to 200 % of its size; the browser remembers the choice.
+- **Audit log:** the details of an event are on a line of their own under it, one line per fact and per entry of a list, the long ones folded behind their first line; the column Target names the kind of thing (Folder, Job, Share ...). The API is unchanged.
+- Smaller fixes found on 1920 and 4K screens: number fields no longer stretch across the form, the buttons of the Permissions and Computers forms keep their size, a long target or detail wraps instead of widening the table.
+
+### Upgrading
+
+Nothing to do. A link or bookmark to `/audit`, `/settings` or `/status` keeps working; only the place of their buttons changed.
+
 ## 1.5.3
 
 Shares, local groups and NTFS permissions of the server are set in TimeVault instead of Explorer ([ADR 0024](./adr/0024-windows-shares-and-permissions.md)). It also carries 1.5.2, which was not released.
@@ -690,6 +706,22 @@ A vertical slice on a local NTFS folder: browse, back up, keep history, verify a
 ## 概述
 
 TimeVault 每个版本改了什么，以及升级时要做什么。最新的在最前面。
+
+## 1.5.4
+
+页面铺满屏幕，顶栏更简洁，文字可以调大调小，审计日志的详情也能看清了（[ADR 0025](./adr/0025-full-width-header-menus-text-size-audit-details.md)）。
+
+### 修改
+
+- **使用窗口的全部宽度：** 表格和列表随屏幕（1920 和 4K）变宽；表单、数字字段和正文保持易读的宽度，用户手册仍居中。
+- **顶栏：** 文件浏览、时间机器、备份和服务器仍是标签；审计、设置和状态（管理员还有个人电脑和权限）放在**管理**菜单里；主题、语言和退出登录放在点姓名打开的菜单里。访客在顶栏中仍直接看到主题、语言和登录。
+- **文字大小：** **Aa** 按钮把所有文字调到原来的 50% 到 200%；浏览器会记住选择。
+- **审计日志：** 事件的详情单独显示在事件下面一行，每项信息、列表的每个条目各占一行，较长的折叠为第一行；"对象"列写出对象的种类（文件夹、任务、共享 ……）。API 不变。
+- 在 1920 和 4K 屏幕上发现并修正的小问题：数字字段不再横跨整个表单，权限页面和个人电脑页面表单中的按钮保持原来的大小，较长的对象或详情会换行，而不是把表格撑宽。
+
+### 升级
+
+无需操作。指向 `/audit`、`/settings` 或 `/status` 的链接和书签仍然有效；只是它们按钮的位置变了。
 
 ## 1.5.3
 

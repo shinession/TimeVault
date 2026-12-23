@@ -8,7 +8,7 @@
 
 ### What works today
 
-- A single Go service, `timevault-server`, with a bilingual (English / 中文) web UI in the OpenList style, light and dark themes, and a JSON API. It listens on `127.0.0.1:8660` by default.
+- A single Go service, `timevault-server`, with a bilingual (English / 中文) web UI in the OpenList style that uses the whole width of the window (since 1.5.4, with a text size of 50 to 200 %), light and dark themes, and a JSON API. It listens on `127.0.0.1:8660` by default.
 - **Explorer**: the live folder tree of a monitored folder, marked as protected, changed or new, plus name search from an NTFS index that the service builds itself (it needs administrator rights, and there is nothing else to install). Lists have a **Type** column, sort the whole folder by name, type, size or time, filter by type and come in pages (100 by default), with buttons that jump to the top and the bottom of the page and a **Location** line that shows the folder as people open it over the network, with a Copy button. Folder sizes come from the same index.
 - **Time Machine**: choose any committed recovery point, browse the folder tree as it was (sorted, filtered and paged like the Explorer), see deleted files, and list every version of a file.
 - **Backups**: full and incremental backups into a content-addressed repository, started by hand or on an automatic schedule per folder (the automatic backups of many folders are spread out so the server stays responsive), with progress, cancel, skipped-file reporting and integrity verification. A limit of versions per file makes the oldest versions roll off, and the backups of files that were deleted from a folder expire after a number of days (180 unless the folder says otherwise). PostgreSQL stores the catalog.
@@ -81,7 +81,7 @@ The user guide for the people who use TimeVault is part of the application: open
 
 ### 目前可用的功能
 
-- 一个 Go 服务 `timevault-server`，带有 OpenList 风格的双语（English / 中文）网页界面、浅色和深色主题，以及 JSON API。默认监听 `127.0.0.1:8660`。
+- 一个 Go 服务 `timevault-server`，带有 OpenList 风格的双语（English / 中文）网页界面（自 1.5.4 起使用窗口的全部宽度，文字大小可在 50% 到 200% 之间调整）、浅色和深色主题，以及 JSON API。默认监听 `127.0.0.1:8660`。
 - **文件浏览**：监控文件夹的实时文件夹树，标注为已保护、已变更或新增；另可通过服务自己建立的 NTFS 索引按名称搜索（它需要管理员权限，除此之外没有别的东西要安装）。列表有**类型**列，可以按名称、类型、大小或时间对整个文件夹排序，按类型筛选，并分页（默认每页 100 项）；页面上有直达顶部和底部的按钮，还有一行**位置**，显示人们通过网络打开该文件夹时的路径，并带有复制按钮。文件夹的大小来自同一个索引。
 - **时间机器**：选择任意已提交的恢复点，按当时的样子浏览文件夹树（与文件浏览一样排序、筛选和分页），查看已删除的文件，并列出某个文件的所有版本。
 - **备份**：全量和增量备份到内容寻址的仓库，可以手动启动，也可以为每个文件夹设置自动计划（多个文件夹的自动备份会错开时间，让服务器保持响应），带进度、取消、跳过文件的报告和完整性校验。每个文件的版本数上限会让最旧的版本滚动删除；已从文件夹中删除的文件，它的备份在若干天后到期（除非文件夹另有设置，为 180 天）。目录库保存在 PostgreSQL 中。

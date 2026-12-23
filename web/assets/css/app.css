@@ -18,7 +18,8 @@
     "Source Han Sans SC", sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", SFMono-Regular, Menlo, Consolas, "Liberation Mono",
     "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
-  --page-w: 980px;
+  /* The pages use the whole width of the window (ADR 0025); this is the space at its left and right. */
+  --gutter: clamp(.75rem, 1.6vw, 2.5rem);
   --r-card: 18px;
   --r-lg: 14px;
   --r-md: 10px;
@@ -101,7 +102,9 @@
 /* 2 - Base ----------------------------------------------------------------- */
 *, *::before, *::after { box-sizing: border-box; }
 
+/* The text size the person picked (theme-init.js sets --tv-text-scale): every size in rem follows it (ADR 0025). */
 html {
+  font-size: calc(16px * var(--tv-text-scale, 1));
   background: var(--bg);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
@@ -179,8 +182,6 @@ body.is-loading .tv-main { opacity: .55; }
 }
 
 /* 3 - Layout: header, main, footer ----------------------------------------- */
-.tv:has(.tv-table-wrap) { --page-w: 1100px; }
-
 .tv-header {
   position: sticky;
   top: 0;
@@ -198,14 +199,13 @@ body.is-loading .tv-main { opacity: .55; }
 }
 
 .tv-header-inner {
-  width: min(99%, var(--page-w));
+  width: 100%;
   min-height: 3.75rem;
-  margin: 0 auto;
-  padding: .5rem;
+  margin: 0;
+  padding: .5rem var(--gutter);
   display: flex;
   align-items: center;
   gap: .5rem;
-  transition: width .25s ease;
 }
 
 .tv-brand {
@@ -300,13 +300,15 @@ body.is-loading .tv-main { opacity: .55; }
 .tv-lang-link:hover { color: var(--text); }
 .tv-lang-link.is-active { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent-ink); }
 
-.tv-userbox { display: flex; align-items: center; gap: .25rem; min-width: 0; margin: 0; }
 .tv-user {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
   min-width: 0;
-  max-width: 11rem;
+  max-width: 16rem;
+  border: 0;
+  color: var(--text);
+  cursor: pointer;
   min-height: 2rem;
   padding: .2rem .75rem .2rem .6rem;
   border-radius: 999px;
@@ -346,8 +348,8 @@ body.is-loading .tv-main { opacity: .55; }
 
 /* A sentence for the whole site, under the header (the service is about to restart for a new version). */
 .tv-notice {
-  width: min(99%, var(--page-w));
-  margin: .25rem auto 0;
+  width: auto;
+  margin: .25rem var(--gutter) 0;
   padding: .55rem 1rem;
   border-radius: var(--r-lg);
   background: color-mix(in srgb, var(--amber) 14%, transparent);
@@ -359,9 +361,9 @@ body.is-loading .tv-main { opacity: .55; }
 
 .tv-main {
   flex: 1 0 auto;
-  width: min(99%, var(--page-w));
-  margin: 0 auto;
-  padding: .75rem .5rem 2rem;
+  width: 100%;
+  margin: 0;
+  padding: .75rem var(--gutter) 2rem;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -1479,3 +1481,90 @@ a.tv-row:focus-visible { outline-offset: -2px; }
 /* The Permissions pages (ADR 0024): the folders in a folder, one per line without bullets. */
 .tv-perm-folders { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .tv-perm-folders a { display: inline-flex; align-items: center; gap: .4rem; }
+
+/* Menus of the header (ADR 0025): Manage, the text size and the account. A button opens the list under it (app.js). */
+.tv-menu { position: relative; display: inline-flex; flex: none; min-width: 0; }
+.tv-tools > .tv-menu:last-child { flex: 0 1 auto; }
+.tv-menu-toggle { border: 0; background: transparent; }
+.tv-menu-toggle .icon:last-child, .tv-user .icon:last-child { width: 1rem; height: 1rem; margin-left: -.1rem; opacity: .7; }
+.tv-menu-list {
+  position: absolute;
+  top: calc(100% + .4rem);
+  left: 0;
+  z-index: 60;
+  min-width: 13rem;
+  padding: .35rem;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  box-shadow: var(--shadow), 0 18px 40px -20px rgba(16, 24, 40, .35);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tv-menu-list[hidden] { display: none; }
+.tv-menu-right { left: auto; right: 0; }
+.tv-menu-title { padding: .25rem .6rem .4rem; color: var(--muted); font-size: .75rem; font-weight: 600; white-space: nowrap; }
+.tv-menu-item {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  width: 100%;
+  min-height: 2.25rem;
+  padding: .4rem .6rem;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: .9375rem;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+.tv-menu-item:hover, .tv-menu-item:focus-visible { background: var(--soft); }
+.tv-menu-item.is-active { color: var(--accent-ink); font-weight: 700; }
+.tv-menu-item[role="menuitemradio"] .icon { margin-left: auto; visibility: hidden; }
+.tv-menu-item[aria-checked="true"] { background: var(--selected); color: var(--accent-ink); font-weight: 700; }
+.tv-menu-item[aria-checked="true"] .icon { visibility: visible; }
+.tv-menu-item .tv-theme-sun, .tv-menu-item .tv-theme-moon { gap: .55rem; }
+.tv-menu-lang { display: flex; gap: 2px; padding: .25rem .35rem; }
+.tv-menu-form { margin: 0; }
+.tv-aa { display: inline-flex; align-items: baseline; gap: 1px; font-weight: 700; line-height: 1; }
+.tv-aa span:first-child { font-size: .72rem; }
+.tv-aa span:last-child { font-size: 1.08rem; }
+
+/* With large text on a small window the header scrolls away instead of covering the page. */
+@media (max-width: 1100px), (max-height: 760px) {
+  :root[data-text-large] .tv-header { position: static; }
+}
+
+/* The audit log (ADR 0025): the details of an event on a line of their own under it, a key and its value per line. */
+.tv-audit .tv-audit-event + .tv-audit-event { border-top: 1px solid var(--line); }
+.tv-audit .tv-audit-event > tr > td { border-bottom: 0; }
+.tv-table.tv-audit td.tv-audit-target { min-width: 12rem; white-space: normal; overflow-wrap: anywhere; }
+.tv-table.tv-audit .tv-audit-detail > td { padding-top: 0; color: var(--muted); font-size: .8125rem; white-space: normal; }
+/* An event and its details are one: they light up together. */
+.tv-audit tbody:hover > tr > td { background: var(--hover); }
+.tv-audit tbody > tr:hover > td:first-child, .tv-audit tbody > tr:hover > td:last-child { border-radius: 0; }
+.tv-audit-detail details > summary { cursor: pointer; overflow-wrap: anywhere; }
+.tv-audit-detail details[open] > summary { margin-bottom: .3rem; }
+.tv-audit-lines { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .15rem 1rem; margin: 0; font-family: var(--mono); }
+.tv-audit-lines > div { display: contents; }
+.tv-audit-lines dt { color: var(--faint); }
+.tv-audit-lines dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.tv-audit-lines ul { margin: 0; padding: 0; list-style: none; }
+
+/* The whole width of the window is for tables and lists (ADR 0025). Forms keep a width that suits typing, running text
+   a length of line that reads well, and a button in a grid of fields keeps its own width. */
+.tv-form-grid,
+.tv-form > .tv-field,
+.tv-form > .tv-field-wide { max-width: 80rem; }
+.tv-field input[type="number"] { max-width: 12rem; }
+.tv-form-grid > .tv-btn { justify-self: start; }
+.tv-main > p,
+.tv-card > p,
+.tv-form > p,
+.tv-form-grid > p,
+.tv-details-body > p { max-width: 120ch; }
+/* The user guide stays a page to read, in the middle of the window. */
+.tv-doc { width: 100%; max-width: 84rem; margin-inline: auto; }

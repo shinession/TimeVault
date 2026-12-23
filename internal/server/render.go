@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -87,6 +88,32 @@ func (p *Page) CanManage() bool  { return p.sess.Can(auth.PermManage) }
 // ShowClients says whether the navigation offers the computers of people: to administrators, in a group whose register has
 // them.
 func (p *Page) ShowClients() bool { return p.Clients && p.sess.Can(auth.PermManage) }
+
+// textSizes are the text sizes in percent that the button in the header offers (ADR 0025); 100 is the default. The page
+// keeps the choice in the browser (theme-init.js).
+var textSizes = []int{50, 75, 90, 100, 110, 125, 150, 175, 200}
+
+// TextSizes are the levels of the text size button.
+func (p *Page) TextSizes() []int { return textSizes }
+
+// TextSizeList is the same levels for theme-init.js, comma separated.
+func (p *Page) TextSizeList() string {
+	parts := make([]string, len(textSizes))
+	for i, n := range textSizes {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ",")
+}
+
+// InManage says whether the page is one of the menu Manage of the header (Audit, Settings, Status, Computers,
+// Permissions), whose button is then marked like the tab of the page.
+func (p *Page) InManage() bool {
+	switch p.Nav {
+	case "audit", "settings", "status", "clients", "permissions":
+		return true
+	}
+	return false
+}
 
 // ShowPermissions says whether the navigation offers the shares and permissions of this server: to administrators, on a
 // server that manages them.

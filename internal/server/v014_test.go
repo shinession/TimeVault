@@ -214,7 +214,7 @@ func TestAuditShowsHowLongOperationsRan(t *testing.T) {
 	}
 
 	_, body := h.get("/audit")
-	if !strings.Contains(body, "<th>Duration</th>") {
+	if !strings.Contains(body, `<th class="num">Duration</th>`) {
 		t.Errorf("the audit page has no duration column:\n%s", body)
 	}
 	if !regexp.MustCompile(`<td class="num">[0-9.]+(ms|s)<br><span class="tv-muted tv-small">[0-9.]+ ?[KMG]?B/s</span></td>`).MatchString(body) {
@@ -224,7 +224,7 @@ func TestAuditShowsHowLongOperationsRan(t *testing.T) {
 		t.Error("events without a duration must show a dash")
 	}
 	h.get("/lang?set=zh")
-	if _, body := h.get("/audit"); !strings.Contains(body, "<th>耗时</th>") {
+	if _, body := h.get("/audit"); !strings.Contains(body, `<th class="num">耗时</th>`) {
 		t.Errorf("the Chinese audit page has no duration column:\n%s", body)
 	}
 }
