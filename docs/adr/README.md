@@ -32,6 +32,7 @@ Decisions that shape TimeVault, with their alternatives and consequences. Each f
 | [0024](./0024-windows-shares-and-permissions.md) | Administrators manage the shares, local groups and NTFS permissions of their server on the Permissions pages; Windows is the only record (nothing in the database, a stale form writes nothing); three levels, special entries kept, SYSTEM and Administrators keep full control; a folder change is written in the background, one at a time; groups of Windows itself are not changed; every change is audited for administrators only. | Service privilege boundary (the elevated service changes Windows on an administrator's request) |
 | [0025](./0025-full-width-header-menus-text-size-audit-details.md) | The pages use the whole width of the window (forms and text keep a readable width); the header keeps Explorer, Time Machine, Backups and Servers as tabs and puts Audit, Settings, Status, Computers and Permissions into a menu Manage, the theme, the language and signing out into the menu of the account; a text size button (50 to 200 %) scales the root font size; the Audit page shows the details of an event as lines under it. | Nothing; web layer |
 | [0026](./0026-theme-language-and-sign-out-back-in-the-header.md) | The theme button, the language and Sign out are buttons of the header again for signed-in accounts, and the name is no menu any more; the header gives way in steps by its real width in `rem`, so large text does not push the buttons out of the window. | Replaces the menu of the account of 0025 |
+| [0027](./0027-ci.md) | CI tests every push of `main`, signs a new version and publishes it to one release folder: what is not tested, when the release key is used, only newer versions | - |
 
 Not decided yet, because the spikes were not run: packs, and VSS for the backups of the servers (the index has read the USN journal since 1.0.1, see 0018; backups do not use it). Chunking was decided for the clients in 0022; the clients make no snapshots for now (0021).
 
@@ -71,5 +72,6 @@ Not decided yet, because the spikes were not run: packs, and VSS for the backups
 | [0024](./0024-windows-shares-and-permissions.md) | 管理员在"权限"页面管理本服务器的共享、本机组和 NTFS 权限；以 Windows 为唯一记录（数据库中不存，过时的表单不写入）；三个级别，特殊条目原样保留，SYSTEM 和 Administrators 保留完全控制；文件夹的修改在后台逐个写入；不修改 Windows 自带的组；每次修改都记入只有管理员能看的审计日志。 | 服务权限边界（以管理员权限运行的服务按管理员的要求修改 Windows） |
 | [0025](./0025-full-width-header-menus-text-size-audit-details.md) | 页面使用窗口的全部宽度（表单和文字保持易读的宽度）；顶栏保留文件浏览、时间机器、备份和服务器为标签，把审计、设置、状态、个人电脑和权限放进"管理"菜单，把主题、语言和退出放进账号菜单；文字大小按钮（50% 到 200%）调整根字号；审计页面把事件的详情分行显示在事件下面。 | 无；Web 层 |
 | [0026](./0026-theme-language-and-sign-out-back-in-the-header.md) | 已登录账号的主题、语言和退出重新成为顶栏按钮，姓名不再是菜单；顶栏按自身的实际宽度（`rem`）分级收缩，大字号不会把按钮挤出窗口。 | 取代 0025 的账号菜单 |
+| [0027](./0027-ci.md) | CI 测试 `main` 的每次推送，为新版本签名并发布到一个发布文件夹：哪些不测试、何时使用发布密钥、只发布更新的版本 | - |
 
 尚未决定的内容（因为没有做验证）：Pack，以及服务器备份是否使用 VSS（自 1.0.1 起索引已经在读取 USN journal，见 0018；备份不使用它）。分块已在 0022 中为客户端决定；客户端暂不使用快照（0021）。

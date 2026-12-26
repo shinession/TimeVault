@@ -380,6 +380,7 @@ cd <repository folder>
   `package_url` is the file name, which a service looks up next to the manifest it read (right for a folder, a share, or a web folder that holds both files), or, with `-BaseUrl`, the full address of the program. A hand-written manifest works too: a leading `v` in the version and unknown fields are accepted.
 - **The signature** (since 1.5.1, [ADR 0023](./adr/0023-signed-releases.md)) is for people's computers, which take no other program; the servers do not ask for it. The script signs with the release key: the file that `TIMEVAULT_RELEASE_KEY` in `.env`, or `-KeyFile`, names. **Keep that file safe and out of this repository:** whoever has it can give a program with administrator rights to every computer with the client. `timevault-server release-key <new file>` makes a key and prints its public key, which belongs in `releaseKeys` in `internal/update/sign.go`; to change the key, add the new public key, release once with the old key, then take the old one out. Without a key the script stops; `-Unsigned` releases for servers only.
 - Copy `timevault.exe`, then `timevault.json`, into the **release folder** that the servers read. A service that reads the folder while it is being copied sees a size or a hash that does not match and tries again at the next look; it never installs a half-copied file.
+- **CI** (since 2026-12-26, [ci.md](./ci.md)) does all this for one release folder when a new version is pushed to `main`. It runs the tests first and uses `-OnlyNewer`: only a version that is newer than the one in the folder is published. Copying it to the servers stays work by hand.
 
 **Where the servers read it.** `update_url` is one of:
 
@@ -1124,6 +1125,7 @@ cd <repository folder>
   `package_url` 是文件名，服务会在它读取的清单旁边查找（适用于文件夹、共享，或同时存放这两个文件的 Web 文件夹）；使用 `-BaseUrl` 时则是程序的完整地址。手写的清单也可以：版本前面的 `v` 和未知字段都会被接受。
 - **签名**（自 1.5.1 起，[ADR 0023](./adr/0023-signed-releases.md)）是给人们的电脑用的，电脑不接受其他程序；服务器不检查签名。脚本用发布密钥签名，即 `.env` 中的 `TIMEVAULT_RELEASE_KEY` 或 `-KeyFile` 指定的文件。**请妥善保管该文件，不要放进本仓库：** 拥有它的人可以把带管理员权限的程序交给每一台装有客户端的电脑。`timevault-server release-key <新文件>` 会生成密钥并显示公钥，公钥要写入 `internal/update/sign.go` 的 `releaseKeys`；更换密钥时，先加入新公钥，用旧密钥发布一次，再去掉旧公钥。没有密钥时脚本会停止；`-Unsigned` 则只为服务器发布。
 - 把 `timevault.exe`，再把 `timevault.json`，复制到服务器读取的**发布文件夹**。服务在复制过程中读取该文件夹时，会看到大小或哈希不一致，并在下次查看时再试；它绝不会安装只复制了一半的文件。
+- **CI**（自 2026-12-26 起，[ci.md](./ci.md)）在新版本推送到 `main` 时为一个发布文件夹完成以上各步。它先运行测试，并使用 `-OnlyNewer`：只发布比文件夹中更新的版本。复制到服务器仍由人工完成。
 
 **服务器从哪里读取。** `update_url` 可以是：
 

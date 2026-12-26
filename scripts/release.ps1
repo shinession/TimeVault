@@ -53,6 +53,10 @@
 
 .PARAMETER Unsigned
   Release without a signature: the servers take the program, the computers of people do not.
+
+.PARAMETER OnlyNewer
+  For CI, where nobody looks: publish only a version that is newer than the one in the release folder. The same
+  version leaves the folder as it is and is no error; an older one, or a folder without a manifest, is an error.
 #>
 [CmdletBinding()]
 param(
@@ -61,7 +65,8 @@ param(
     [string]$BaseUrl = '',
     [switch]$SkipChecks,
     [string]$KeyFile = '',
-    [switch]$Unsigned
+    [switch]$Unsigned,
+    [switch]$OnlyNewer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -96,6 +101,9 @@ if (-not $Unsigned) {
     if (-not (Test-Path -LiteralPath $KeyFile -PathType Leaf)) { throw "The release key $KeyFile is not there. Release for the servers only with -Unsigned." }
 }
 
+if ($OnlyNewer -and -not (Test-Path -LiteralPath (Join-Path $OutDir 'timevault.json') -PathType Leaf)) {
+    throw "Nothing was published: there is no timevault.json in $OutDir. Publish the first release there by hand, without -OnlyNewer."
+}
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 # The temporary program keeps the .exe extension: PowerShell will not run a file that does not have one.
 $building = Join-Path $OutDir ([System.IO.Path]::GetFileNameWithoutExtension($ExeName) + '.building.exe')
@@ -125,6 +133,19 @@ try {
     if ($LASTEXITCODE -ne 0 -or $said -notmatch '^timevault-server (\S+)$') { throw "The new program does not say what version it is (it printed: $said)." }
     $version = $Matches[1] -replace '^[vV](?=\d)', ''
     if ($version -notmatch '^[0-9][0-9A-Za-z._+-]{0,31}$') { throw "'$version' is not a version number a service accepts." }
+
+    # Unattended: only a newer version, because a server installs any version that is not its own, also a lower one
+    if ($OnlyNewer) {
+        $published = "$($previous.latest_version)"
+        $newVersion = $null
+        $oldVersion = $null
+        if (-not [version]::TryParse($version, [ref]$newVersion) -or -not [version]::TryParse($published, [ref]$oldVersion)) { throw "Nothing was published: the version '$version' cannot be compared with the published '$published'." }
+        if ($newVersion -lt $oldVersion) { throw "Nothing was published: $version is older than the published $published. Go back by hand, without -OnlyNewer." }
+        if ($newVersion -eq $oldVersion) {
+            Write-Host "Nothing to do: version $version is published already in $OutDir."
+            return
+        }
+    }
 
     if (-not $Unsigned) {
         Remove-Item -LiteralPath $signing -Force -ErrorAction SilentlyContinue

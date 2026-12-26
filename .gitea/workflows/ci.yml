@@ -1,0 +1,35 @@
+name: ci
+
+# Tests every push of main. A new version is built, signed and published as well (docs/ci.md)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    # The runner takes the jobs of every repository of this Gitea: a fork must not publish
+    if: github.repository == 'MES-Tuas/TimeVault'
+    runs-on: win-ci
+    timeout-minutes: 20
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v6
+
+      # release.ps1 runs go vet, but not the tests
+      - name: Unit tests
+        run: |
+          go test ./...
+          exit $LASTEXITCODE
+
+      # Both settings come from config.yaml of the runner: TIMEVAULT_PUBLISH_DIR is the release folder, TIMEVAULT_RELEASE_KEY
+      # the file of the release key. Without the key nothing is published: computers of people refuse an unsigned program
+      - name: Build, sign and publish
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:TIMEVAULT_PUBLISH_DIR -and $env:TIMEVAULT_RELEASE_KEY -and '${{ github.ref }}' -eq 'refs/heads/main') {
+            .\scripts\release.ps1 -OutDir $env:TIMEVAULT_PUBLISH_DIR -OnlyNewer
+          } else {
+            .\scripts\release.ps1 -OutDir "$env:RUNNER_TEMP\release" -Unsigned
+            'Not published: TIMEVAULT_PUBLISH_DIR or TIMEVAULT_RELEASE_KEY is not set, or this is not main'
+          }
